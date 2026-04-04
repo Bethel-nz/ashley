@@ -1,4 +1,4 @@
-// ashley-core/src/main.rs
+mod ipc;
 fn main() {
     println!("ashley-core placeholder");
 }
