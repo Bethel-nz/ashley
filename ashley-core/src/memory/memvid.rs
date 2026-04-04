@@ -50,6 +50,7 @@ impl MemvidStore {
 
     /// Semantic search over episodic frames.
     pub fn search(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
+
         let response = self.mem.search(SearchRequest {
             query: query.into(),
             top_k,
