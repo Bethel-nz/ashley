@@ -54,3 +54,17 @@ describe("AshleyBridge", () => {
     expect(resp.data?.echo).toBe("recall");
   });
 });
+
+import { buildMessages } from "../llm";
+
+describe("buildMessages", () => {
+  it("formats conversation window correctly", () => {
+    const window = [
+      { role: "user" as const,      content: "hi" },
+      { role: "assistant" as const, content: "hey" },
+    ];
+    const msgs = buildMessages(window, "what's up");
+    expect(msgs.at(-1)).toEqual({ role: "user", content: "what's up" });
+    expect(msgs.length).toBe(3);
+  });
+});
