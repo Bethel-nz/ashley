@@ -1,0 +1,9 @@
+target/
+node_modules/
+*.db
+*.db-shm
+*.db-wal
+*.wal
+*.mv2
+.env
+/ashley-agent/bun.lock
