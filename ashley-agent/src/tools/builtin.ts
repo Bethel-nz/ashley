@@ -329,6 +329,42 @@ export function registerBuiltins(
   });
 
   registry.register({
+    name: "create_reminder",
+    description:
+      "Schedule a reminder that will fire as a desktop notification at a specific time. Use when the user asks to be reminded of something later, or when you propose a time-bound action. The remind_at field must be an ISO 8601 timestamp in UTC.",
+    input_schema: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Short notification title, e.g. 'Ashley Reminder'",
+        },
+        body: {
+          type: "string",
+          description: "The reminder message",
+        },
+        remind_at: {
+          type: "string",
+          description: "ISO 8601 UTC timestamp when to fire, e.g. '2026-04-06T09:00:00Z'",
+        },
+      },
+      required: ["title", "remind_at"],
+    },
+    requiresApproval: false,
+    execute: async (input) => {
+      const resp = await bridge.send({
+        op:        "create_reminder",
+        title:     input.title as string,
+        body:      (input.body as string | undefined) ?? null,
+        remind_at: input.remind_at as string,
+      });
+      return resp.ok
+        ? { scheduled: true, id: (resp.data as any)?.id }
+        : { scheduled: false, error: resp.error };
+    },
+  });
+
+  registry.register({
     name: "observe_screen",
     description:
       "Capture what is currently on the user's screen. Stores a CLIP embedding for future visual search. If describe=true, also returns a text description of the screen via vision LLM. Use when the user asks you to look at their screen, or to understand what they are working on.",

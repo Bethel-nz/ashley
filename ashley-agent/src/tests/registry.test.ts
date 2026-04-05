@@ -24,6 +24,7 @@ describe("ToolRegistry", () => {
     expect(tools.find(t => t.name === "mark_commitment_done")).toBeDefined();
     expect(tools.find(t => t.name === "forget_fact")).toBeDefined();
     expect(tools.find(t => t.name === "get_active_app")).toBeDefined();
+    expect(tools.find(t => t.name === "create_reminder")).toBeDefined();
   });
 
   it("evaluate_own_response tool is registered and calls LLM", async () => {
