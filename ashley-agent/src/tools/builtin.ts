@@ -1,9 +1,18 @@
 import type { ToolRegistry } from "./registry";
 import type { AshleyBridge } from "../bridge";
+import type { LLMResponse } from "../llm";
+
+type CallLLM = (
+  systemPrompt: string,
+  messages: any[],
+  tools: any[],
+  onToken?: (t: string) => void,
+) => Promise<LLMResponse>;
 
 export function registerBuiltins(
   registry: ToolRegistry,
   bridge: AshleyBridge,
+  callLLM: CallLLM,
 ): void {
   registry.register({
     name: "get_date_time",
@@ -291,6 +300,31 @@ export function registerBuiltins(
     execute: async () => {
       const resp = await bridge.send({ op: "get_active_app" });
       return resp.ok ? resp.data : { error: resp.error };
+    },
+  });
+
+  registry.register({
+    name: "evaluate_own_response",
+    description:
+      "Critique your own draft response before sending it. Call this when your response involves factual claims, complex reasoning, or sensitive advice. Returns a brief critique. If the critique reveals a problem, revise before responding.",
+    input_schema: {
+      type: "object",
+      properties: {
+        draft: {
+          type: "string",
+          description: "The full response text you plan to send",
+        },
+      },
+      required: ["draft"],
+    },
+    requiresApproval: false,
+    execute: async (input) => {
+      const resp = await callLLM(
+        "You are a response quality reviewer. Given a draft response from an AI assistant named Ashley, identify any clear problems: factual errors, unhelpful vagueness, missing context, or wrong tone. Be concise — 2-3 sentences. If the response is good, say 'Looks good.'",
+        [{ role: "user", content: `Draft response:\n${input.draft as string}` }],
+        [], // no tools for the critic — prevents recursive loops
+      );
+      return { critique: resp.text };
     },
   });
 

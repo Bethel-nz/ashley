@@ -35,19 +35,22 @@ async function main() {
 
   // 4. Stamp session start time so Ashley never has to guess when we last spoke
   await bridge.send({
-    op:    "upsert_fact",
-    key:   "last_session_at",
+    op: "upsert_fact",
+    key: "last_session_at",
     value: new Date().toISOString(),
   });
 
   // 5. Build registry
   const registry = new ToolRegistry();
-  registerBuiltins(registry, bridge);
+  registerBuiltins(registry, bridge, callLLM);
 
   // 5. Build loop
   // Delay printing "ASHLEY > " until the first token arrives so that debug
   // lines (which fire before streaming starts) don't appear mid-prefix.
   let prefixPrinted = false;
+
+  // Mutable approval handler — wired to the REPL's pendingApproval state below
+  let pendingApproval: ((granted: boolean) => void) | null = null;
 
   const loop = new AgentLoop({
     bridge,
@@ -55,10 +58,15 @@ async function main() {
     sessionId: `session-${Date.now()}`,
     callLLM,
     approve: async (name, input) => {
-      process.stderr.write(
-        `\n[APPROVAL] Tool: ${name} — ${JSON.stringify(input)}\n`,
+      const fields = Object.entries(input)
+        .map(([k, v]) => `  \x1b[36m${k}\x1b[0m: ${JSON.stringify(v)}`)
+        .join("\n");
+      process.stdout.write(
+        `\n\x1b[33m[ASHLEY proposes → ${name}]\x1b[0m\n${fields}\n  Approve? [y/N] `,
       );
-      return true;
+      return new Promise<boolean>((resolve) => {
+        pendingApproval = resolve;
+      });
     },
     onToken: (t) => {
       if (!prefixPrinted) {
@@ -75,10 +83,26 @@ async function main() {
 
   const prompt = () => process.stdout.write("\nYOU > ");
 
+  // clear the console first
+  console.clear();
   console.log("\nAshley is awake. (Ctrl+C to exit)");
   prompt();
 
   rl.on("line", async (line) => {
+    // Approval response takes priority over normal REPL
+    if (pendingApproval) {
+      const resolve = pendingApproval;
+      pendingApproval = null;
+      const granted = line.trim().toLowerCase() === "y";
+      process.stdout.write(
+        granted
+          ? "\x1b[32m  ✓ approved\x1b[0m\n"
+          : "\x1b[31m  ✗ denied\x1b[0m\n",
+      );
+      resolve(granted);
+      return;
+    }
+
     if (!line.trim()) {
       prompt();
       return;
