@@ -13,35 +13,21 @@ use super::aql_escape;
 pub async fn upsert_fact(db: &Aurora, key: &str, value: &JsonValue) -> Result<()> {
     let value_json = serde_json::to_string(value)?;
 
-    // Try update first
-    let update_aql = format!(r#"
+    let aql = format!(r#"
         mutation {{
-            update(
+            upsert(
                 collection: "facts",
-                data: {{ value_json: "{}" }},
-                where: {{ key: {{ eq: "{}" }} }}
+                where: {{ key: {{ eq: "{}" }} }},
+                data: {{ key: "{}", value_json: "{}" }}
             ) {{ id }}
         }}
-    "#, aql_escape(&value_json), aql_escape(key));
+    "#,
+        aql_escape(key),
+        aql_escape(key),
+        aql_escape(&value_json),
+    );
 
-    let result = db.execute(update_aql).await?;
-
-    if let aurora_db::parser::executor::ExecutionResult::Mutation(m) = result {
-        if m.affected_count == 0 {
-            // Not found, insert
-            let insert_aql = format!(r#"
-                mutation {{
-                    insertInto(collection: "facts", data: {{
-                        key: "{}",
-                        value_json: "{}"
-                    }}) {{ id }}
-                }}
-            "#, aql_escape(key), aql_escape(&value_json));
-            
-            db.execute(insert_aql).await?;
-        }
-    }
-
+    db.execute(aql).await?;
     Ok(())
 }
 
@@ -70,6 +56,19 @@ pub async fn fetch_all_facts(db: &Aurora) -> Result<Vec<Fact>> {
     }
 }
 
+pub async fn delete_fact(db: &Aurora, key: &str) -> Result<()> {
+    let aql = format!(r#"
+        mutation {{
+            deleteFrom(
+                collection: "facts",
+                where: {{ key: {{ eq: "{}" }} }}
+            ) {{ _sid }}
+        }}
+    "#, aql_escape(key));
+    db.execute(aql).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +90,32 @@ mod tests {
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].key, "user_name");
         assert_eq!(facts[0].value, serde_json::json!("Alice B."));
+    }
+
+    #[tokio::test]
+    async fn test_delete_fact_removes_key() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db").to_str().unwrap().to_string();
+        let db = Aurora::open(&db_path).await.unwrap();
+        init_schema(&db).await.unwrap();
+
+        upsert_fact(&db, "city", &serde_json::json!("Lagos")).await.unwrap();
+        let before = fetch_all_facts(&db).await.unwrap();
+        assert_eq!(before.len(), 1);
+
+        delete_fact(&db, "city").await.unwrap();
+        let after = fetch_all_facts(&db).await.unwrap();
+        assert_eq!(after.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_delete_fact_noop_on_missing_key() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db").to_str().unwrap().to_string();
+        let db = Aurora::open(&db_path).await.unwrap();
+        init_schema(&db).await.unwrap();
+
+        // Should not return an error even if the key doesn't exist
+        delete_fact(&db, "nonexistent").await.unwrap();
     }
 }

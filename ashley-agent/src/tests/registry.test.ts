@@ -23,6 +23,8 @@ describe("ToolRegistry", () => {
     const tools = registry.toTools();
     expect(tools.find(t => t.name === "list_commitments")).toBeDefined();
     expect(tools.find(t => t.name === "mark_commitment_done")).toBeDefined();
+    expect(tools.find(t => t.name === "forget_fact")).toBeDefined();
+    expect(tools.find(t => t.name === "get_active_app")).toBeDefined();
   });
 
   it("registers and dispatches a tool", async () => {

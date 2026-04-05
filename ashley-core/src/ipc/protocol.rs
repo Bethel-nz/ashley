@@ -15,6 +15,69 @@ pub enum Request {
         key: String,
         value: serde_json::Value,
     },
+    CreateCommitment {
+        action:   String,
+        logic:    String,
+        deadline: Option<String>,
+    },
+    ListCommitments {
+        status: String,
+    },
+    UpdateCommitment {
+        id:     String,
+        status: String,
+    },
+    SearchChats {
+        query: String,
+        limit: u8,
+    },
+    Notify {
+        title: String,
+        body:  String,
+    },
+    /// Deep Memvid search returning raw conversation turns.
+    /// Used by the agent's long-context tool when standard recall isn't enough.
+    RecallFull {
+        query: String,
+        top_k: u8,
+    },
+    /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
+    IngestDocument {
+        path:  String,
+        title: Option<String>,
+    },
+    /// Capture the primary screen, embed with CLIP, store in Memvid.
+    /// If `describe` is true, also calls the vision LLM and returns a text description.
+    CaptureScreen {
+        describe: bool,
+    },
+    /// Start the background screen watcher (CLIP-embed only, no LLM calls).
+    StartScreenWatch {
+        interval_secs: u32,
+    },
+    /// Stop the background screen watcher.
+    StopScreenWatch,
+    /// AppleScript-based window control (macOS only).
+    WindowControl {
+        app_name: String,
+        action:   String,   // "focus" | "minimize" | "maximize" | "move"
+        x:        Option<i32>,
+        y:        Option<i32>,
+    },
+    /// Move the mouse cursor and optionally click.
+    MouseAction {
+        action:     String,   // "move" | "click"
+        x:          Option<i32>,
+        y:          Option<i32>,
+        coordinate: String,   // "abs" | "rel"
+        button:     String,   // "left" | "right" | "none"
+    },
+    /// Delete a fact from persistent memory by key.
+    DeleteFact {
+        key: String,
+    },
+    /// Returns the name of the currently focused application.
+    GetActiveApp,
     Query { aql: String },
 }
 
@@ -80,5 +143,53 @@ mod tests {
         let frame = encode_frame(payload);
         assert_eq!(&frame[..4], &(payload.len() as u32).to_be_bytes());
         assert_eq!(&frame[4..], payload);
+    }
+
+    #[test]
+    fn test_notify_request_roundtrip() {
+        let req = Request::Notify {
+            title: "Ashley".into(),
+            body:  "Time to drink water".into(),
+        };
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::Notify { title, body } => {
+                assert_eq!(title, "Ashley");
+                assert_eq!(body,  "Time to drink water");
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn test_capture_screen_request_roundtrip() {
+        let req = Request::CaptureScreen { describe: true };
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::CaptureScreen { describe } => assert!(describe),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn test_mouse_action_roundtrip() {
+        let req = Request::MouseAction {
+            action:     "move".into(),
+            x:          Some(100),
+            y:          Some(200),
+            coordinate: "abs".into(),
+            button:     "none".into(),
+        };
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::MouseAction { x, y, .. } => {
+                assert_eq!(x, Some(100));
+                assert_eq!(y, Some(200));
+            }
+            _ => panic!("wrong variant"),
+        }
     }
 }

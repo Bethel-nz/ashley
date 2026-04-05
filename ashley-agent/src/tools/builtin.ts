@@ -262,6 +262,39 @@ export function registerBuiltins(
   });
 
   registry.register({
+    name: "forget_fact",
+    description:
+      "Delete a fact that is no longer true or relevant. Use when the user says something like 'that's out of date', 'I moved', or 'I changed jobs'. The key must match exactly what was stored.",
+    input_schema: {
+      type: "object",
+      properties: {
+        key: {
+          type: "string",
+          description: "The exact key to delete, e.g. 'user_city' or 'job_title'",
+        },
+      },
+      required: ["key"],
+    },
+    requiresApproval: false,
+    execute: async (input) => {
+      const resp = await bridge.send({ op: "delete_fact", key: input.key });
+      return resp.ok ? { deleted: true } : { error: resp.error };
+    },
+  });
+
+  registry.register({
+    name: "get_active_app",
+    description:
+      "Returns the name of the app the user is currently focused on. Lightweight — no screen capture. Use for passive context: understanding what the user is working on without capturing their screen.",
+    input_schema: { type: "object", properties: {}, required: [] },
+    requiresApproval: false,
+    execute: async () => {
+      const resp = await bridge.send({ op: "get_active_app" });
+      return resp.ok ? resp.data : { error: resp.error };
+    },
+  });
+
+  registry.register({
     name: "observe_screen",
     description:
       "Capture what is currently on the user's screen. Stores a CLIP embedding for future visual search. If describe=true, also returns a text description of the screen via vision LLM. Use when the user asks you to look at their screen, or to understand what they are working on.",

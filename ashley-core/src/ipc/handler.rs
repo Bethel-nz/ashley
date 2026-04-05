@@ -1,13 +1,23 @@
 // ashley-core/src/ipc/handler.rs
 use aurora_db::Aurora;
 use crate::ipc::protocol::{Request, Response};
-use crate::memory::{memvid::MemvidStore, recall::recall, turns::append_turn, facts::upsert_fact};
+use crate::memory::{
+    memvid::MemvidStore,
+    recall::recall,
+    turns::{append_turn, search_turns},
+    facts::{upsert_fact, delete_fact},
+    commitments::{create_commitment, list_commitments, update_commitment_status},
+};
+use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
+use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
+use crate::vision::{capture, window::{self, get_active_app}};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 pub struct AppState {
-    pub db:     Aurora,
-    pub memvid: Arc<Mutex<MemvidStore>>,
+    pub db:           Aurora,
+    pub memvid:       Arc<Mutex<MemvidStore>>,
+    pub watch_active: WatchFlag,   // AtomicBool — controls background watcher
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Response {
@@ -33,6 +43,18 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match append_turn(&state.db, &session_id, &user_msg, &ashley_msg, &tools_used).await {
                 Ok(_) => {
                     crate::dbg!("append_turn:ok", "persisted");
+                    // Write raw turn to Memvid for full-history semantic search.
+                    // Fire-and-forget: a Memvid write failure must not fail the turn.
+                    {
+                        let timestamp = chrono::Utc::now().to_rfc3339();
+                        let mut mv = state.memvid.lock().await;
+                        if let Err(e) = mv.put_raw_turn(&user_msg, &ashley_msg, &session_id, &timestamp) {
+                            eprintln!("[memvid] put_raw_turn failed (non-fatal): {e}");
+                        }
+                    }
+                    // Stamp timestamps for hook timing
+                    stamp_last_user_message(&state.db).await.ok();
+                    stamp_last_ashley_message(&state.db).await.ok();
                     Response::ok(serde_json::json!({ "ok": true }))
                 }
                 Err(e) => {
@@ -56,6 +78,188 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::CreateCommitment { action, logic, deadline } => {
+            crate::dbg!("create_commitment", "action={:?}", action);
+            match create_commitment(&state.db, &action, &logic, deadline.as_deref()).await {
+                Ok(id) => {
+                    crate::dbg!("create_commitment:ok", "id={id}");
+                    Response::ok(serde_json::json!({ "id": id }))
+                }
+                Err(e) => {
+                    crate::dbg!("create_commitment:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::ListCommitments { status } => {
+            crate::dbg!("list_commitments", "status={:?}", status);
+            match list_commitments(&state.db, &status).await {
+                Ok(items) => Response::ok(serde_json::to_value(items).unwrap()),
+                Err(e)    => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpdateCommitment { id, status } => {
+            crate::dbg!("update_commitment", "id={:?} status={:?}", id, status);
+            match update_commitment_status(&state.db, &id, &status).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::SearchChats { query, limit } => {
+            crate::dbg!("search_chats", "query={:?} limit={}", query, limit);
+            match search_turns(&state.db, &query, limit as usize).await {
+                Ok(turns) => {
+                    let data: Vec<serde_json::Value> = turns.into_iter().map(|t| serde_json::json!({
+                        "session_id": t.session_id,
+                        "user_msg":   t.user_msg,
+                        "ashley_msg": t.ashley_msg,
+                        "created_at": t.created_at,
+                    })).collect();
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::RecallFull { query, top_k } => {
+            crate::dbg!("recall_full", "query={:?} top_k={}", query, top_k);
+            let mut mv = state.memvid.lock().await;
+            match mv.search_raw(&query, top_k as usize) {
+                Ok(hits) => {
+                    let data: Vec<serde_json::Value> = hits.into_iter().map(|h| serde_json::json!({
+                        "text":       h.text,
+                        "session_id": h.session_id,
+                        "timestamp":  h.timestamp,
+                        "type":       h.frame_type,
+                    })).collect();
+                    crate::dbg!("recall_full:ok", "hits={}", data.len());
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => {
+                    crate::dbg!("recall_full:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::Notify { title, body } => {
+            crate::dbg!("notify", "title={:?}", title);
+            send_notification(&title, &body);
+            Response::ok(serde_json::json!({ "sent": true }))
+        }
+
+        Request::IngestDocument { path, title } => {
+            crate::dbg!("ingest_document", "path={:?} title={:?}", path, title);
+            let mut mv = state.memvid.lock().await;
+            match mv.ingest_document(&path, title.as_deref()) {
+                Ok(frame_id) => {
+                    crate::dbg!("ingest_document:ok", "frame_id={frame_id}");
+                    Response::ok(serde_json::json!({ "frame_id": frame_id, "path": path }))
+                }
+                Err(e) => {
+                    crate::dbg!("ingest_document:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::CaptureScreen { describe } => {
+            crate::dbg!("capture_screen", "describe={describe}");
+
+            // 1. Capture: full PNG for CLIP, vision_jpeg for Groq (stays under 4MB base64 limit)
+            let capture = match capture::capture_active_screen() {
+                Ok(c)  => c,
+                Err(e) => return Response::err(format!("capture failed: {e}")),
+            };
+
+            // 2. CLIP embed + store (use full-res PNG for best embedding quality)
+            let timestamp = chrono::Utc::now().to_rfc3339();
+            {
+                let mut mv = state.memvid.lock().await;
+                if let Err(e) = mv.ingest_screenshot(&capture.full_png, &timestamp) {
+                    eprintln!("[vision] ingest_screenshot non-fatal: {e}");
+                }
+            }
+
+            // 3. Optionally call vision LLM for text description
+            let description = if describe {
+                let api_key  = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
+                let model    = std::env::var("PROVIDER_MODEL")
+                    .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
+                let base_url = std::env::var("PROVIDER_BASE_URL")
+                    .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
+
+                match describe_screen(&capture.vision_jpeg, &api_key, &model, &base_url).await {
+                    Ok(d)  => d,
+                    Err(e) => format!("[vision LLM unavailable: {e}]"),
+                }
+            } else {
+                String::new()
+            };
+
+            crate::dbg!("capture_screen:ok", "described={}", !description.is_empty());
+            Response::ok(serde_json::json!({
+                "timestamp":   timestamp,
+                "description": description,
+                "stored":      true,
+            }))
+        }
+
+        Request::StartScreenWatch { interval_secs } => {
+            crate::dbg!("start_screen_watch", "interval={interval_secs}s");
+            if state.watch_active.load(std::sync::atomic::Ordering::SeqCst) {
+                return Response::ok(serde_json::json!({ "already_running": true }));
+            }
+            start_watch(
+                Arc::clone(&state.watch_active),
+                Arc::clone(&state.memvid),
+                interval_secs,
+            );
+            Response::ok(serde_json::json!({ "watching": true, "interval_secs": interval_secs }))
+        }
+
+        Request::StopScreenWatch => {
+            crate::dbg!("stop_screen_watch", "");
+            stop_watch(&state.watch_active);
+            Response::ok(serde_json::json!({ "watching": false }))
+        }
+
+        Request::WindowControl { app_name, action, x, y } => {
+            crate::dbg!("window_control", "app={app_name:?} action={action:?}");
+            match window::window_control(&action, &app_name, x, y) {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::MouseAction { action: _, x, y, coordinate: _, button } => {
+            crate::dbg!("mouse_action", "x={x:?} y={y:?} button={button:?}");
+            let (mx, my) = (x.unwrap_or(0), y.unwrap_or(0));
+            match window::mouse_action(mx, my, &button) {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::DeleteFact { key } => {
+            crate::dbg!("delete_fact", "key={:?}", key);
+            match delete_fact(&state.db, &key).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetActiveApp => {
+            crate::dbg!("get_active_app", "");
+            match get_active_app() {
+                Ok(app)  => Response::ok(serde_json::json!({ "app": app })),
+                Err(e)   => Response::err(e.to_string()),
+            }
+        }
+
         Request::Query { aql } => {
             crate::dbg!("query", "{}", aql.trim());
             match state.db.execute(aql).await {
@@ -70,4 +274,51 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
     }
+}
+
+/// Calls the vision LLM with a base64-encoded screenshot and returns a description.
+async fn describe_screen(
+    png:      &[u8],
+    api_key:  &str,
+    model:    &str,
+    base_url: &str,
+) -> anyhow::Result<String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let b64 = STANDARD.encode(png);
+    let client = reqwest::Client::new();
+    let url    = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:image/jpeg;base64,{b64}") }
+                },
+                {
+                    "type": "text",
+                    "text": "Describe what you see on this screen in 2-3 sentences. Focus on what the user is actively working on."
+                }
+            ]
+        }],
+        "max_tokens": 300
+    });
+
+    let resp = client
+        .post(&url)
+        .bearer_auth(api_key)
+        .json(&body)
+        .send()
+        .await?
+        .json::<serde_json::Value>()
+        .await?;
+
+    let description = resp["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("[no description]")
+        .to_string();
+
+    Ok(description)
 }
