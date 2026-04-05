@@ -8,6 +8,8 @@ pub struct Fact {
     pub value: JsonValue,
 }
 
+use super::aql_escape;
+
 pub async fn upsert_fact(db: &Aurora, key: &str, value: &JsonValue) -> Result<()> {
     let value_json = serde_json::to_string(value)?;
 
@@ -20,7 +22,7 @@ pub async fn upsert_fact(db: &Aurora, key: &str, value: &JsonValue) -> Result<()
                 where: {{ key: {{ eq: "{}" }} }}
             ) {{ id }}
         }}
-    "#, value_json.replace('"', r#"\""#), key);
+    "#, aql_escape(&value_json), aql_escape(key));
 
     let result = db.execute(update_aql).await?;
 
@@ -34,7 +36,7 @@ pub async fn upsert_fact(db: &Aurora, key: &str, value: &JsonValue) -> Result<()
                         value_json: "{}"
                     }}) {{ id }}
                 }}
-            "#, key, value_json.replace('"', r#"\""#));
+            "#, aql_escape(key), aql_escape(&value_json));
             
             db.execute(insert_aql).await?;
         }

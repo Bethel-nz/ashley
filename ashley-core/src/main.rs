@@ -2,6 +2,7 @@
 mod ipc;
 mod memory;
 mod worker;
+pub mod debug;
 
 use anyhow::Result;
 use aurora_db::{Aurora, AuroraConfig};
@@ -39,9 +40,11 @@ async fn main() -> Result<()> {
     {
         let db      = db.clone();
         let memvid  = Arc::clone(&memvid);
-        let groq_key   = std::env::var("GROQ_API_KEY").unwrap_or_default();
-        let groq_model = std::env::var("GROQ_MODEL")
-            .unwrap_or_else(|_| "llama-3.1-8b-instant".into());
+        let api_key = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
+        let model   = std::env::var("PROVIDER_MODEL")
+            .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
+        let base_url = std::env::var("PROVIDER_BASE_URL")
+            .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(
@@ -50,7 +53,7 @@ async fn main() -> Result<()> {
             loop {
                 interval.tick().await;
                 let mut mv = memvid.lock().await;
-                if let Err(e) = worker::summarizer::run_once(&db, &mut mv, &groq_key, &groq_model).await {
+                if let Err(e) = worker::summarizer::run_once(&db, &mut mv, &api_key, &model, &base_url).await {
                     eprintln!("summarizer error: {e}");
                 }
             }

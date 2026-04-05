@@ -1,10 +1,14 @@
-// ashley-agent/src/tools/types.ts
-import type Anthropic from "@anthropic-ai/sdk";
+export interface JsonSchema {
+  type: string;
+  properties?: Record<string, unknown>;
+  required?: string[];
+  [key: string]: unknown;
+}
 
 export interface ToolDefinition {
   name:             string;
   description:      string;
-  input_schema:     Anthropic.Tool["input_schema"];
+  input_schema:     JsonSchema;
   requiresApproval: boolean;
-  execute:          (input: Record<string, any>) => Promise<any>;
+  execute:          (input: Record<string, unknown>) => Promise<unknown>;
 }

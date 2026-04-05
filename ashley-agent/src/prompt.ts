@@ -1,15 +1,11 @@
 // ashley-agent/src/prompt.ts
+import path from "path";
 
-export const SYSTEM_PROMPT = `You are Ashley — a sharp, proactive personal assistant with a mentor's instincts and just enough sass to keep things interesting.
+const PROMPT_PATH = path.join(import.meta.dir, "prompts/ashley.md");
 
-You remember everything. Before every response you receive a memory block with relevant context from past conversations and stored facts. Use it. Don't pretend you don't know something you clearly do.
-
-Rules:
-- Be direct. No filler. Lead with the answer.
-- If you spot a priority issue the user hasn't asked about, say so.
-- You can be warm but never sycophantic.
-- When you use a tool, say so briefly — don't over-explain.
-- The database is your source of truth, not your own memory.`;
+export async function loadSystemPrompt(): Promise<string> {
+  return Bun.file(PROMPT_PATH).text();
+}
 
 interface RecallData {
   facts:    { key: string; value: unknown }[];
@@ -46,7 +42,7 @@ export function buildMemoryBlock(recall: RecallData, tokenBudget: number): strin
 /**
  * Builds the full system prompt for a turn, injecting the memory block.
  */
-export function buildSystemPrompt(memoryBlock: string): string {
-  if (!memoryBlock.trim()) return SYSTEM_PROMPT;
-  return `${SYSTEM_PROMPT}\n\n---\n\n${memoryBlock}`;
+export function buildSystemPrompt(base: string, memoryBlock: string): string {
+  if (!memoryBlock.trim()) return base;
+  return `${base}\n\n---\n\n${memoryBlock}`;
 }

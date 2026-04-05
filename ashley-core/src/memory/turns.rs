@@ -13,6 +13,8 @@ pub struct Turn {
     pub tools_used: Vec<String>,
 }
 
+use super::aql_escape;
+
 pub async fn append_turn(
     db: &Aurora,
     session_id: &str,
@@ -34,10 +36,10 @@ pub async fn append_turn(
             }}) {{ id }}
         }}
     "#, 
-        session_id.replace('"', r#"\""#),
-        user_msg.replace('"', r#"\""#),
-        ashley_msg.replace('"', r#"\""#),
-        tools_json.replace('"', r#"\""#)
+        aql_escape(session_id),
+        aql_escape(user_msg),
+        aql_escape(ashley_msg),
+        aql_escape(&tools_json)
     );
 
     let result = db.execute(aql).await?;

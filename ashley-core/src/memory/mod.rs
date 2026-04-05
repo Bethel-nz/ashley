@@ -3,3 +3,6 @@ pub mod memvid;
 pub mod turns;
 pub mod facts;
 pub mod recall;
+mod aql;
+
+pub(crate) use aql::aql_escape;

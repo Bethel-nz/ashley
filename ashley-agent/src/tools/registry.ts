@@ -1,8 +1,15 @@
-// ashley-agent/src/tools/registry.ts
-import type { ToolDefinition } from "./types";
-import type Anthropic from "@anthropic-ai/sdk";
+import type { ToolDefinition, JsonSchema } from "./types";
 
-export type ApprovalFn = (toolName: string, input: Record<string, any>) => Promise<boolean>;
+export type ApprovalFn = (
+  toolName: string,
+  input: Record<string, unknown>,
+) => Promise<boolean>;
+
+export interface OpenAITool {
+  name: string;
+  description: string;
+  input_schema: JsonSchema;
+}
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
@@ -11,19 +18,19 @@ export class ToolRegistry {
     this.tools.set(def.name, def);
   }
 
-  toAnthropicTools(): Anthropic.Tool[] {
+  toTools(): OpenAITool[] {
     return [...this.tools.values()].map((t) => ({
-      name:         t.name,
-      description:  t.description,
+      name: t.name,
+      description: t.description,
       input_schema: t.input_schema,
     }));
   }
 
   async dispatch(
     name: string,
-    input: Record<string, any>,
-    approve: ApprovalFn
-  ): Promise<any> {
+    input: Record<string, unknown>,
+    approve: ApprovalFn,
+  ): Promise<unknown> {
     const tool = this.tools.get(name);
     if (!tool) throw new Error(`Unknown tool: ${name}`);
 

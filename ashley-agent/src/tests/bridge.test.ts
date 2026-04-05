@@ -9,7 +9,8 @@ const TEST_SOCKET = "/tmp/ashley-test.sock";
 
 function startTestServer(): net.Server {
   const server = net.createServer((sock) => {
-    sock.on("data", (data) => {
+    sock.on("data", (raw) => {
+      const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as unknown as string);
       // Very simple framing parser for the mock server
       let offset = 0;
       while (offset < data.length) {

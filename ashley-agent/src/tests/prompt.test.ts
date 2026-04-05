@@ -1,6 +1,6 @@
 // ashley-agent/src/tests/prompt.test.ts
 import { describe, it, expect } from "bun:test";
-import { buildMemoryBlock, SYSTEM_PROMPT } from "../prompt";
+import { buildMemoryBlock, loadSystemPrompt } from "../prompt";
 
 describe("buildMemoryBlock", () => {
   it("includes facts and episodes", () => {
@@ -24,7 +24,8 @@ describe("buildMemoryBlock", () => {
     expect(block.length).toBeLessThanOrEqual(404); // +3 for "..."
   });
 
-  it("exports a non-empty SYSTEM_PROMPT", () => {
-    expect(SYSTEM_PROMPT.length).toBeGreaterThan(50);
+  it("loads a non-empty system prompt from disk", async () => {
+    const prompt = await loadSystemPrompt();
+    expect(prompt.length).toBeGreaterThan(50);
   });
 });

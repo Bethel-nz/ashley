@@ -2,13 +2,24 @@
 import type { AshleyBridge } from "./bridge";
 import type { ToolRegistry, ApprovalFn } from "./tools/registry";
 import type { LLMResponse } from "./llm";
-import { buildMemoryBlock, buildSystemPrompt } from "./prompt";
-import type Anthropic from "@anthropic-ai/sdk";
+import { buildMemoryBlock, buildSystemPrompt, loadSystemPrompt } from "./prompt";
 
-const WINDOW_SIZE    = 5;   // last N turns kept in short-term window
-const MEMORY_BUDGET  = 2000; // tokens allocated to memory block
+const WINDOW_SIZE   = 5;    // last N turns kept in short-term window
+const MEMORY_BUDGET = 2000; // tokens allocated to memory block
 
-type Message = { role: "user" | "assistant"; content: string };
+const DEBUG = !!process.env.ASHLEY_DEBUG;
+
+function dbg(label: string, data?: unknown) {
+  if (!DEBUG) return;
+  const prefix = `\x1b[2m[dbg:${label}]\x1b[0m`;
+  if (data === undefined) {
+    console.error(prefix);
+  } else {
+    console.error(prefix, JSON.stringify(data, null, 2));
+  }
+}
+
+type Message = { role: string; content: string; tool_calls?: any[]; tool_call_id?: string };
 
 interface AgentLoopOptions {
   bridge:    AshleyBridge;
@@ -16,8 +27,8 @@ interface AgentLoopOptions {
   sessionId: string;
   callLLM:   (
     systemPrompt: string,
-    messages: Anthropic.MessageParam[],
-    tools: Anthropic.Tool[],
+    messages: any[],
+    tools: any[],
     onToken?: (t: string) => void
   ) => Promise<LLMResponse>;
   approve:   ApprovalFn;
@@ -25,9 +36,15 @@ interface AgentLoopOptions {
 }
 
 export class AgentLoop {
-  private window: Message[] = [];
+  private window:     Message[] = [];
+  private basePrompt: string    = "";
 
   constructor(private opts: AgentLoopOptions) {}
+
+  async init() {
+    this.basePrompt = await loadSystemPrompt();
+    dbg("prompt loaded", { chars: this.basePrompt.length });
+  }
 
   async turn(userMessage: string): Promise<string> {
     const { bridge, registry, sessionId, callLLM, approve, onToken } = this.opts;
@@ -37,56 +54,72 @@ export class AgentLoop {
       op: "recall", query: userMessage, top_k: 8,
     });
     const recall = recallResp.data ?? { facts: [], episodes: [] };
+    dbg("recall", { facts: recall.facts.length, episodes: recall.episodes.length });
 
     // 2. BUILD — assemble prompt
     const memoryBlock  = buildMemoryBlock(recall as any, MEMORY_BUDGET);
-    const systemPrompt = buildSystemPrompt(memoryBlock);
-    const messages: Anthropic.MessageParam[] = [
-      ...this.window.map((m) => ({ role: m.role, content: m.content })),
+    const systemPrompt = buildSystemPrompt(this.basePrompt, memoryBlock);
+    const messages: any[] = [
+      ...this.window.map((m) => ({
+        role: m.role,
+        content: m.content,
+        ...(m.tool_calls    ? { tool_calls:    m.tool_calls    } : {}),
+        ...(m.tool_call_id  ? { tool_call_id:  m.tool_call_id  } : {}),
+      })),
       { role: "user", content: userMessage },
     ];
 
     // 3 & 4. CALL + DISPATCH (tool loop)
-    const tools = registry.toAnthropicTools();
+    const tools = registry.toTools();
     let llmResp = await callLLM(systemPrompt, messages, tools, onToken);
 
     while (llmResp.toolCalls.length > 0) {
-      const toolResults: Anthropic.MessageParam = {
-        role: "user",
-        content: await Promise.all(llmResp.toolCalls.map(async (tc) => {
-          let output: any;
-          try {
-            output = await registry.dispatch(tc.name, tc.input, approve);
-          } catch (e) {
-            output = { error: String(e) };
-          }
-          return {
-            type: "tool_result" as const,
-            tool_use_id: tc.id,
-            content: JSON.stringify(output),
-          };
+      dbg("tool calls", llmResp.toolCalls.map(tc => ({ name: tc.name, input: tc.input })));
+
+      const assistantMsg = {
+        role: "assistant",
+        content: llmResp.text || "",
+        tool_calls: llmResp.toolCalls.map(tc => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: JSON.stringify(tc.input) },
         })),
       };
+      messages.push(assistantMsg);
 
-      messages.push({ role: "assistant", content: llmResp.text || "(tool call)" });
-      messages.push(toolResults as any);
+      for (const tc of llmResp.toolCalls) {
+        let output: any;
+        try {
+          output = await registry.dispatch(tc.name, tc.input, approve);
+        } catch (e) {
+          output = { error: String(e) };
+        }
+        dbg(`tool result: ${tc.name}`, output);
+
+        messages.push({
+          role:         "tool",
+          tool_call_id: tc.id,
+          content:      JSON.stringify(output),
+        });
+      }
+
       llmResp = await callLLM(systemPrompt, messages, tools, onToken);
     }
 
     // 5. RESPOND — update window
-    this.window.push({ role: "user", content: userMessage });
-    this.window.push({ role: "assistant", content: llmResp.text });
+    this.window.push({ role: "user",      content: userMessage   });
+    this.window.push({ role: "assistant", content: llmResp.text  });
     if (this.window.length > WINDOW_SIZE * 2) {
       this.window = this.window.slice(-WINDOW_SIZE * 2);
     }
 
     // 6. COMMIT — persist raw turn
     await bridge.send({
-      op:          "append_turn",
+      op:         "append_turn",
       session_id:  sessionId,
       user_msg:    userMessage,
       ashley_msg:  llmResp.text,
-      tools_used:  [], // could be populated from toolCalls
+      tools_used:  llmResp.toolCalls.map((tc) => tc.name),
     });
 
     return llmResp.text;

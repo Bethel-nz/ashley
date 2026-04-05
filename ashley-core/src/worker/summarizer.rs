@@ -49,8 +49,9 @@ Conversation:
 pub async fn run_once(
     db: &Aurora,
     memvid: &mut MemvidStore,
-    groq_api_key: &str,
-    groq_model: &str,
+    api_key: &str,
+    model: &str,
+    base_url: &str,
 ) -> Result<()> {
     let raw_turns = fetch_unsummarized(db).await?;
     if raw_turns.is_empty() {
@@ -64,17 +65,19 @@ pub async fn run_once(
 
     let prompt = build_prompt(&turns);
 
-    // Call Groq (OpenAI-compatible API)
+    // Call OpenAI-compatible API
     let client = reqwest::Client::new();
     let body = serde_json::json!({
-        "model": groq_model,
+        "model": model,
         "messages": [{ "role": "user", "content": prompt }],
         "response_format": { "type": "json_object" }
     });
 
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+
     let resp = client
-        .post("https://api.groq.com/openai/v1/chat/completions")
-        .bearer_auth(groq_api_key)
+        .post(url)
+        .bearer_auth(api_key)
         .json(&body)
         .send()
         .await?

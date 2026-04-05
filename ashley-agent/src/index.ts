@@ -1,25 +1,25 @@
-// ashley-agent/src/index.ts
-import { spawn, type ChildProcess } from "child_process";
+import { spawn } from "child_process";
 import { AshleyBridge } from "./bridge";
 import { ToolRegistry } from "./tools/registry";
 import { AgentLoop } from "./loop";
 import { callLLM } from "./llm";
+import { registerBuiltins } from "./tools/builtin";
 import readline from "readline";
 
 async function main() {
   const socketPath = process.env.ASHLEY_SOCKET_PATH || "/tmp/ashley.sock";
-  
+
   // 1. Start ashley-core (Rust)
   console.log("Starting ashley-core...");
   const core = spawn("cargo", ["run", "-p", "ashley-core"], {
-    cwd: "..", // root of workspace
+    cwd: "..",
     stdio: ["inherit", "pipe", "inherit"],
-    env: { ...process.env, ASHLEY_SOCKET_PATH: socketPath }
+    env: { ...process.env, ASHLEY_SOCKET_PATH: socketPath },
   });
 
   // 2. Wait for ASHLEY_READY
   await new Promise<void>((resolve) => {
-    core.stdout.on("data", (data) => {
+    core.stdout!.on("data", (data) => {
       const msg = data.toString();
       if (msg.includes("ASHLEY_READY")) {
         console.log("ashley-core is ready.");
@@ -33,16 +33,21 @@ async function main() {
   const bridge = new AshleyBridge(socketPath);
   await bridge.connect();
 
-  // 4. Init Loop
-  const registry = new ToolRegistry();
-  // Register default tools here...
-  registry.register({
-    name: "get_time",
-    description: "Returns the current local time",
-    input_schema: { type: "object", properties: {} },
-    requiresApproval: false,
-    execute: async () => ({ time: new Date().toLocaleTimeString() }),
+  // 4. Stamp session start time so Ashley never has to guess when we last spoke
+  await bridge.send({
+    op:    "upsert_fact",
+    key:   "last_session_at",
+    value: new Date().toISOString(),
   });
+
+  // 5. Build registry
+  const registry = new ToolRegistry();
+  registerBuiltins(registry, bridge);
+
+  // 5. Build loop
+  // Delay printing "ASHLEY > " until the first token arrives so that debug
+  // lines (which fire before streaming starts) don't appear mid-prefix.
+  let prefixPrinted = false;
 
   const loop = new AgentLoop({
     bridge,
@@ -50,36 +55,43 @@ async function main() {
     sessionId: `session-${Date.now()}`,
     callLLM,
     approve: async (name, input) => {
-      console.log(`\n[APPROVAL] Tool: ${name} with input: ${JSON.stringify(input)}`);
-      return true; // Auto-approve for now
+      process.stderr.write(
+        `\n[APPROVAL] Tool: ${name} — ${JSON.stringify(input)}\n`,
+      );
+      return true;
     },
-    onToken: (t) => process.stdout.write(t),
+    onToken: (t) => {
+      if (!prefixPrinted) {
+        process.stdout.write("ASHLEY > ");
+        prefixPrinted = true;
+      }
+      process.stdout.write(t);
+    },
   });
+  await loop.init();
 
-  // 5. CLI Loop
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    prompt: "\nYOU > ",
-  });
+  // 6. REPL — no `output` so readline doesn't fight with our own writes
+  const rl = readline.createInterface({ input: process.stdin });
+
+  const prompt = () => process.stdout.write("\nYOU > ");
 
   console.log("\nAshley is awake. (Ctrl+C to exit)");
-  rl.prompt();
+  prompt();
 
   rl.on("line", async (line) => {
     if (!line.trim()) {
-      rl.prompt();
+      prompt();
       return;
     }
 
-    process.stdout.write("ASHLEY > ");
+    prefixPrinted = false;
     try {
       await loop.turn(line);
     } catch (e) {
       console.error("\nError during turn:", e);
     }
     process.stdout.write("\n");
-    rl.prompt();
+    prompt();
   });
 
   process.on("SIGINT", () => {
