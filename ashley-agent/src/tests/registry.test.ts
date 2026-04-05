@@ -1,8 +1,30 @@
 // ashley-agent/src/tests/registry.test.ts
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, mock } from "bun:test";
 import { ToolRegistry } from "../tools/registry";
+import { registerBuiltins } from "../tools/builtin";
+import type { AshleyBridge } from "../bridge";
+
+function makeMockBridge(): AshleyBridge {
+  return {
+    send: mock(async (req: any) => {
+      return { ok: true, data: {} };
+    }),
+    connect:    mock(async () => {}),
+    disconnect: mock(() => {}),
+  } as unknown as AshleyBridge;
+}
 
 describe("ToolRegistry", () => {
+  it("list_commitments tool is registered", () => {
+    const bridge = makeMockBridge();
+    const registry = new ToolRegistry();
+    // @ts-ignore - Task 3 will add the 3rd parameter
+    registerBuiltins(registry, bridge, async () => ({ text: "", toolCalls: [], stopReason: "end_turn" }));
+    const tools = registry.toTools();
+    expect(tools.find(t => t.name === "list_commitments")).toBeDefined();
+    expect(tools.find(t => t.name === "mark_commitment_done")).toBeDefined();
+  });
+
   it("registers and dispatches a tool", async () => {
     const reg = new ToolRegistry();
     reg.register({
