@@ -4,8 +4,9 @@ import type { ToolRegistry, ApprovalFn } from "./tools/registry";
 import type { LLMResponse } from "./llm";
 import { buildMemoryBlock, buildSystemPrompt, loadSystemPrompt } from "./prompt";
 
-const WINDOW_SIZE   = 5;    // last N turns kept in short-term window
-const MEMORY_BUDGET = 2000; // tokens allocated to memory block
+const WINDOW_SIZE       = 5;   // last N turns kept in short-term window
+const MEMORY_BUDGET     = 2000; // tokens allocated to memory block
+const MAX_TOOL_ITERATIONS = 12; // ReAct cycle hard cap — prevents runaway tool chains
 
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 
@@ -69,12 +70,29 @@ export class AgentLoop {
       { role: "user", content: userMessage },
     ];
 
-    // 3 & 4. CALL + DISPATCH (tool loop)
+    // 3 & 4. ReAct CALL + DISPATCH cycle
+    //
+    // Each iteration is one Reason→Act→Observe step:
+    //   Reason  — LLM produces text (the "thought") and decides which tools to call
+    //   Act     — we dispatch the tool(s)
+    //   Observe — results are added to messages; LLM gets them on the next call
+    //
+    // `parallel_tool_calls: false` (set in provider) enforces one tool at a time
+    // for OpenAI-compatible endpoints, making each iteration a true single-step.
     const tools = registry.toTools();
     let llmResp = await callLLM(systemPrompt, messages, tools, onToken);
+    let iterations = 0;
 
     while (llmResp.toolCalls.length > 0) {
-      dbg("tool calls", llmResp.toolCalls.map(tc => ({ name: tc.name, input: tc.input })));
+      if (++iterations > MAX_TOOL_ITERATIONS) {
+        dbg("max_iterations_reached", { iterations });
+        break;
+      }
+
+      dbg(`react:step ${iterations}`, {
+        thought: llmResp.text || "(none)",
+        actions: llmResp.toolCalls.map(tc => ({ name: tc.name, input: tc.input })),
+      });
 
       const assistantMsg = {
         role: "assistant",
@@ -87,18 +105,32 @@ export class AgentLoop {
       };
       messages.push(assistantMsg);
 
-      for (const tc of llmResp.toolCalls) {
-        let output: any;
-        try {
-          output = await registry.dispatch(tc.name, tc.input, approve);
-        } catch (e) {
-          output = { error: String(e) };
-        }
-        dbg(`tool result: ${tc.name}`, output);
+      // Serialize approval prompts so they never interleave in the terminal.
+      // Tool *execution* runs concurrently; approval *prompts* are queued.
+      let approvalQueue: Promise<boolean> = Promise.resolve(true);
+      const serializedApprove: ApprovalFn = (name, input) => {
+        const next = approvalQueue.then(() => approve(name, input));
+        approvalQueue = next.catch(() => false);
+        return next;
+      };
 
+      const settled = await Promise.all(
+        llmResp.toolCalls.map(async (tc) => {
+          let output: any;
+          try {
+            output = await registry.dispatch(tc.name, tc.input, serializedApprove);
+          } catch (e) {
+            output = { error: String(e) };
+          }
+          dbg(`react:observe ${tc.name}`, output);
+          return { id: tc.id, output };
+        }),
+      );
+
+      for (const { id, output } of settled) {
         messages.push({
           role:         "tool",
-          tool_call_id: tc.id,
+          tool_call_id: id,
           content:      JSON.stringify(output),
         });
       }

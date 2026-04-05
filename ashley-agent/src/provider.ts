@@ -27,45 +27,64 @@ async function callOpenAI(
   });
   const model = process.env.PROVIDER_MODEL ?? "meta-llama/llama-4-scout-17b-16e-instruct";
 
-  const stream = await client.chat.completions.create({
-    model,
-    max_tokens: 4096,
-    messages: [{ role: "system", content: systemPrompt }, ...messages],
-    ...(tools.length > 0
-      ? {
-          tools: tools.map((t) => ({
-            type: "function",
-            function: { name: t.name, description: t.description, parameters: t.input_schema },
-          })),
+  const makeRequest = async (withTools: boolean) => {
+    const stream = await client.chat.completions.create({
+      model,
+      max_tokens: 4096,
+      messages: [{ role: "system", content: systemPrompt }, ...messages],
+      ...(withTools && tools.length > 0
+        ? {
+            tools: tools.map((t) => ({
+              type: "function",
+              function: {
+                name: t.name,
+                description: t.description,
+                parameters: { ...t.input_schema, additionalProperties: false },
+              },
+            })),
+            parallel_tool_calls: false,
+          }
+        : {}),
+      stream: true,
+    });
+
+    let text = "";
+    const rawCalls: any[] = [];
+
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta;
+      if (delta?.content) {
+        text += delta.content;
+        onToken?.(delta.content);
+      }
+      if (delta?.tool_calls) {
+        for (const tc of delta.tool_calls) {
+          if (!rawCalls[tc.index]) rawCalls[tc.index] = { id: tc.id, name: tc.function?.name, input: "" };
+          if (tc.function?.arguments) rawCalls[tc.index].input += tc.function.arguments;
         }
-      : {}),
-    stream: true,
-  });
-
-  let text = "";
-  const rawCalls: any[] = [];
-
-  for await (const chunk of stream) {
-    const delta = chunk.choices[0]?.delta;
-    if (delta?.content) {
-      text += delta.content;
-      onToken?.(delta.content);
-    }
-    if (delta?.tool_calls) {
-      for (const tc of delta.tool_calls) {
-        if (!rawCalls[tc.index]) rawCalls[tc.index] = { id: tc.id, name: tc.function?.name, input: "" };
-        if (tc.function?.arguments) rawCalls[tc.index].input += tc.function.arguments;
       }
     }
+
+    const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
+      id:    tc.id,
+      name:  tc.name,
+      input: JSON.parse(tc.input || "{}"),
+    }));
+
+    return { text, toolCalls, stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn" };
+  };
+
+  try {
+    return await makeRequest(true);
+  } catch (err: any) {
+    // Groq rejects the whole request when the model generates a malformed tool call.
+    // Fall back to a plain text call so the turn doesn't die entirely.
+    if (err?.code === "tool_use_failed" || err?.error?.code === "tool_use_failed") {
+      console.error("[provider] tool_use_failed — retrying without tools");
+      return await makeRequest(false);
+    }
+    throw err;
   }
-
-  const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
-    id:    tc.id,
-    name:  tc.name,
-    input: JSON.parse(tc.input || "{}"),
-  }));
-
-  return { text, toolCalls, stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn" };
 }
 
 // ── Anthropic (Claude) ────────────────────────────────────────────────────────
@@ -80,29 +99,51 @@ async function callAnthropic(
   const client = new Anthropic({ apiKey: process.env.PROVIDER_API_KEY });
   const model = process.env.PROVIDER_MODEL ?? "claude-haiku-4-5-20251001";
 
-  // Convert OpenAI-style messages to Anthropic format
-  const anthropicMessages = messages
-    .filter((m) => m.role !== "system")
-    .map((m) => {
-      if (m.role === "tool") {
-        return {
-          role: "user" as const,
-          content: [{ type: "tool_result" as const, tool_use_id: m.tool_call_id, content: m.content }],
-        };
+  // Convert OpenAI-style messages to Anthropic format.
+  //
+  // Two rules Anthropic enforces that OpenAI doesn't:
+  //   1. When the assistant produces text AND tool_calls, both must live in the
+  //      same content array ([{type:"text",...}, {type:"tool_use",...}]).
+  //      Dropping the text breaks multi-step ReAct chains.
+  //   2. All tool_result blocks that answer a single assistant turn must be
+  //      merged into ONE user turn — consecutive tool messages are invalid.
+  const msgsToConvert = messages.filter((m) => m.role !== "system");
+  const anthropicMessages: any[] = [];
+  let i = 0;
+  while (i < msgsToConvert.length) {
+    const m = msgsToConvert[i];
+
+    if (m.role === "assistant" && m.tool_calls?.length > 0) {
+      // Combine reasoning text + tool_use blocks in one assistant turn
+      const content: any[] = [];
+      if (m.content) content.push({ type: "text", text: m.content });
+      for (const tc of m.tool_calls) {
+        content.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.function.name,
+          input: JSON.parse(tc.function.arguments || "{}"),
+        });
       }
-      if (m.tool_calls) {
-        return {
-          role: "assistant" as const,
-          content: m.tool_calls.map((tc: any) => ({
-            type: "tool_use" as const,
-            id: tc.id,
-            name: tc.function.name,
-            input: JSON.parse(tc.function.arguments || "{}"),
-          })),
-        };
+      anthropicMessages.push({ role: "assistant", content });
+      i++;
+    } else if (m.role === "tool") {
+      // Merge ALL consecutive tool results into one user turn
+      const toolResults: any[] = [];
+      while (i < msgsToConvert.length && msgsToConvert[i].role === "tool") {
+        toolResults.push({
+          type: "tool_result",
+          tool_use_id: msgsToConvert[i].tool_call_id,
+          content: msgsToConvert[i].content,
+        });
+        i++;
       }
-      return { role: m.role as "user" | "assistant", content: m.content };
-    });
+      anthropicMessages.push({ role: "user", content: toolResults });
+    } else {
+      anthropicMessages.push({ role: m.role as "user" | "assistant", content: m.content });
+      i++;
+    }
+  }
 
   const anthropicTools = tools.map((t) => ({
     name: t.name,
@@ -115,7 +156,9 @@ async function callAnthropic(
     max_tokens: 4096,
     system: systemPrompt,
     messages: anthropicMessages,
-    ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
+    ...(anthropicTools.length > 0
+      ? { tools: anthropicTools, parallel_tool_calls: true }
+      : {}),
   });
 
   let text = "";
