@@ -7,6 +7,7 @@ use crate::memory::{
     turns::{append_turn, search_turns},
     facts::{upsert_fact, delete_fact},
     commitments::{create_commitment, list_commitments, update_commitment_status},
+    reminders::create_reminder,
 };
 use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
@@ -257,6 +258,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match get_active_app() {
                 Ok(app)  => Response::ok(serde_json::json!({ "app": app })),
                 Err(e)   => Response::err(e.to_string()),
+            }
+        }
+
+        Request::CreateReminder { title, body, remind_at } => {
+            crate::dbg!("create_reminder", "title={:?} at={:?}", title, remind_at);
+            match create_reminder(&state.db, &title, body.as_deref(), &remind_at).await {
+                Ok(id)  => Response::ok(serde_json::json!({ "id": id })),
+                Err(e)  => Response::err(e.to_string()),
             }
         }
 

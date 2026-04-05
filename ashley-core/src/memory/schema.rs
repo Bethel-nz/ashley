@@ -1,28 +1,45 @@
 // ashley-core/src/memory/schema.rs
 use anyhow::Result;
-use aurora_db::{Aurora, FieldType};
-use aurora_db::types::FieldDefinition;
+use aurora_db::Aurora;
 
 pub async fn init_schema(db: &Aurora) -> Result<()> {
-    // Raw conversation turns — written every turn, summarized by worker
-    db.new_collection("conversation_turns", vec![
-        ("session_id",  FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: true,  nullable: false, validations: vec![] }),
-        ("user_msg",    FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: false, nullable: false, validations: vec![] }),
-        ("ashley_msg",  FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: false, nullable: false, validations: vec![] }),
-        ("tools_used",  FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: false, nullable: false, validations: vec![] }),
-        ("summarized",  FieldDefinition { field_type: FieldType::SCALAR_BOOL,   unique: false, indexed: true,  nullable: false, validations: vec![] }),
-    ]).await?;
+    db.execute(r#"
+        schema {
+            define collection conversation_turns if not exists {
+                session_id: String! @indexed
+                user_msg:   String!
+                ashley_msg: String!
+                tools_used: String!
+                summarized: Boolean! @indexed
+                created_at: String!
+            }
 
-    // Structured facts extracted from conversations
-    db.new_collection("facts", vec![
-        ("key",        FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: true,  indexed: true,  nullable: false, validations: vec![] }),
-        ("value_json", FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: false, nullable: false, validations: vec![] }),
-    ]).await?;
+            define collection facts if not exists {
+                key:        String! @unique @indexed
+                value_json: String!
+            }
 
-    // Single-row checkpoint for the summary worker
-    db.new_collection("summary_state", vec![
-        ("last_summarized_id", FieldDefinition { field_type: FieldType::SCALAR_STRING, unique: false, indexed: false, nullable: true, validations: vec![] }),
-    ]).await?;
+            define collection summary_state if not exists {
+                last_summarized_id: String
+            }
+
+            define collection commitments if not exists {
+                action:     String!
+                logic:      String!
+                deadline:   String
+                status:     String! @indexed
+                created_at: String!
+            }
+
+            define collection reminders if not exists {
+                title:      String!
+                body:       String
+                remind_at:  String! @indexed
+                status:     String! @indexed
+                created_at: String!
+            }
+        }
+    "#.to_string()).await?;
 
     Ok(())
 }
@@ -40,7 +57,9 @@ mod tests {
         let db = Aurora::open(&db_path).await.unwrap();
         init_schema(&db).await.unwrap();
 
-        // Insert a turn using AQL
+        // Calling twice must be a no-op (if not exists)
+        init_schema(&db).await.unwrap();
+
         let insert_aql = r#"
             mutation {
                 insertInto(collection: "conversation_turns", data: {
@@ -48,20 +67,19 @@ mod tests {
                     user_msg:   "hi",
                     ashley_msg: "hey",
                     tools_used: "[]",
-                    summarized: false
+                    summarized: false,
+                    created_at: "2026-04-05T00:00:00Z"
                 }) { id }
             }
         "#.to_string();
 
-        let insert_result = db.execute(insert_aql).await.unwrap();
-        
-        if let aurora_db::parser::executor::ExecutionResult::Mutation(m) = insert_result {
+        let result = db.execute(insert_aql).await.unwrap();
+        if let aurora_db::parser::executor::ExecutionResult::Mutation(m) = result {
             assert_eq!(m.affected_count, 1);
         } else {
             panic!("Expected mutation result");
         }
 
-        // Query it back separately
         let query_aql = r#"
             query {
                 conversation_turns(where: { session_id: { eq: "sess-1" } }) {
@@ -70,8 +88,8 @@ mod tests {
             }
         "#.to_string();
 
-        let query_result = db.execute(query_aql).await.unwrap();
-        if let aurora_db::parser::executor::ExecutionResult::Query(q) = query_result {
+        let result = db.execute(query_aql).await.unwrap();
+        if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
             assert_eq!(q.documents.len(), 1);
             assert_eq!(q.documents[0].data["user_msg"].as_str().unwrap(), "hi");
         } else {

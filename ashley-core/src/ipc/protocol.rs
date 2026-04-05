@@ -78,6 +78,12 @@ pub enum Request {
     },
     /// Returns the name of the currently focused application.
     GetActiveApp,
+    /// Schedule a reminder notification for a specific time.
+    CreateReminder {
+        title:     String,
+        body:      Option<String>,
+        remind_at: String,   // ISO 8601, e.g. "2026-04-06T09:00:00Z"
+    },
     Query { aql: String },
 }
 
