@@ -1,5 +1,5 @@
 use anyhow::Result;
-use memvid_core::{Memvid, PutOptions, SearchRequest};
+use memvid_core::{Memvid, PutOptions, SearchRequest, AdaptiveConfig, find_adaptive_cutoff};
 
 pub struct MemvidStore {
     mem:  Memvid,
@@ -144,12 +144,12 @@ impl MemvidStore {
 
     fn do_search(
         &mut self,
-        query:      &str,
-        top_k:      usize,
+        query:       &str,
+        top_k:       usize,
         type_filter: Option<&str>,
     ) -> Result<Vec<EpisodicHit>> {
-        // Over-fetch when filtering so we have enough results after the type predicate.
-        let fetch_k = if type_filter.is_some() { top_k * 3 } else { top_k };
+        // Over-fetch generously so adaptive cutoff has enough candidates to analyse.
+        let fetch_k = (top_k * 4).max(40);
 
         let response = self.mem.search(SearchRequest {
             query:                query.into(),
@@ -166,7 +166,8 @@ impl MemvidStore {
             acl_enforcement_mode: memvid_core::AclEnforcementMode::Audit,
         })?;
 
-        let hits = response
+        // Apply type filter while retaining scores for cliff detection.
+        let filtered: Vec<(f32, EpisodicHit)> = response
             .hits
             .into_iter()
             .filter_map(|h| {
@@ -189,12 +190,24 @@ impl MemvidStore {
                     }
                 }
 
-                Some(EpisodicHit { text: h.text, session_id, timestamp, frame_type })
+                let score = h.score.unwrap_or(0.0);
+                Some((score, EpisodicHit { text: h.text, session_id, timestamp, frame_type }))
             })
-            .take(top_k)
             .collect();
 
-        Ok(hits)
+        if filtered.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Adaptive cliff detection: combined strategy (relative + cliff + absolute floor).
+        let scores: Vec<f32> = filtered.iter().map(|(s, _)| *s).collect();
+        let adaptive = AdaptiveConfig::combined(0.5, 0.3, 0.2);
+        let (cutoff, _reason) = find_adaptive_cutoff(&scores, &adaptive);
+
+        // Honor top_k as a hard cap; always return at least 1 result.
+        let take = cutoff.max(1).min(top_k).min(filtered.len());
+
+        Ok(filtered.into_iter().take(take).map(|(_, hit)| hit).collect())
     }
 
     /// Ingest a document file (PDF, text, etc.) into Memvid as searchable frames.
