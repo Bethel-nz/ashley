@@ -188,6 +188,27 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::RecallScoped { query, scope, top_k } => {
+            crate::dbg!("recall_scoped", "query={:?} scope={:?} top_k={}", query, scope, top_k);
+            let mut mv = state.memvid.lock().await;
+            match mv.search_scoped(&query, top_k as usize, &scope) {
+                Ok(hits) => {
+                    let data: Vec<serde_json::Value> = hits.iter().map(|h| serde_json::json!({
+                        "text":       h.text,
+                        "session_id": h.session_id,
+                        "timestamp":  h.timestamp,
+                        "frame_type": h.frame_type,
+                    })).collect();
+                    crate::dbg!("recall_scoped:ok", "hits={}", data.len());
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => {
+                    crate::dbg!("recall_scoped:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
         Request::Notify { title, body } => {
             crate::dbg!("notify", "title={:?}", title);
             send_notification(&title, &body);

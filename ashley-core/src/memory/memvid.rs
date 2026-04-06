@@ -66,19 +66,35 @@ impl MemvidStore {
 
     /// Semantic + BM25 search across all frames (raw turns + summaries).
     pub fn search(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
-        self.do_search(query, top_k, None)
+        self.do_search(query, top_k, None, None)
     }
 
     /// Search restricted to raw turn frames — returns verbatim conversation context.
     /// Used by the `recall_full` IPC op for long-context retrieval.
     pub fn search_raw(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
-        self.do_search(query, top_k, Some("raw"))
+        self.do_search(query, top_k, Some("raw"), None)
     }
 
     /// Search restricted to summary frames only (compact, consolidated episodes).
     #[allow(dead_code)]
     pub fn search_summaries(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
-        self.do_search(query, top_k, Some("summary"))
+        self.do_search(query, top_k, Some("summary"), None)
+    }
+
+    /// Search restricted to frames whose URI starts with `scope`.
+    /// Scopes set by URI tagging:
+    ///   "mv2://conversations/" — all raw conversation turns
+    ///   "mv2://summaries/"     — all summary frames
+    ///   "mv2://documents/"     — all ingested files
+    ///   "mv2://screenshots/"   — all screen captures
+    ///   "mv2://conversations/{session_id}" — single session
+    pub fn search_scoped(
+        &mut self,
+        query: &str,
+        top_k: usize,
+        scope: &str,
+    ) -> Result<Vec<EpisodicHit>> {
+        self.do_search(query, top_k, None, Some(scope))
     }
 
     /// Search frames within a UTC timestamp range.
@@ -200,8 +216,8 @@ impl MemvidStore {
         query:       &str,
         top_k:       usize,
         type_filter: Option<&str>,
+        scope:       Option<&str>,
     ) -> Result<Vec<EpisodicHit>> {
-        // Over-fetch generously so adaptive cutoff has enough candidates to analyse.
         let fetch_k = (top_k * 4).max(40);
 
         let response = self.mem.search(SearchRequest {
@@ -209,7 +225,7 @@ impl MemvidStore {
             top_k:                fetch_k,
             snippet_chars:        400,
             uri:                  None,
-            scope:                None,
+            scope:                scope.map(|s| s.to_string()),
             cursor:               None,
             temporal:             None,
             as_of_frame:          None,
@@ -486,6 +502,36 @@ mod tests {
         // The frame must have been stored — we verify the URI by doing a scope search
         // once search_scoped exists (Task 3). Here we just verify storage still works.
         assert!(hits[0].text.contains("hello world"));
+    }
+
+    #[test]
+    fn test_search_scoped_finds_only_documents() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        // A conversation frame (mv2://conversations/s1)
+        store.put_raw_turn(
+            "what does the manual say about JWT",
+            "checking now",
+            "s1",
+            "2026-04-06T09:00:00Z",
+        ).unwrap();
+        // A document frame (mv2://documents/auth.txt)
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"JWT tokens expire after 24 hours.").unwrap();
+        store.ingest_document(tmp.path().to_str().unwrap(), Some("auth.txt")).unwrap();
+
+        let hits = store.search_scoped("JWT", 5, "mv2://documents/").unwrap();
+        // At least 1 hit — only from the document scope
+        assert!(!hits.is_empty(), "should find the document frame");
+        // None of the hits should come from conversations scope
+        for h in &hits {
+            assert!(
+                !h.text.contains("what does the manual say"),
+                "conversation frame must not appear in documents scope"
+            );
+        }
     }
 
     #[test]

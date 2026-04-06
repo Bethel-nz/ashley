@@ -417,6 +417,53 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "search_memory_scoped",
+		description:
+			"Search memory restricted to a specific content type. " +
+			"Use 'conversations' to search only raw chat turns, 'documents' for ingested files, " +
+			"'summaries' for consolidated episode summaries, 'screenshots' for captured screens. " +
+			"More precise than recall_full_history when you know the content type. " +
+			"Only matches frames stored after URI tagging was enabled.",
+		input_schema: {
+			type: "object",
+			properties: {
+				query: {
+					type: "string",
+					description: "What to search for",
+				},
+				scope: {
+					type: "string",
+					enum: ["conversations", "documents", "summaries", "screenshots"],
+					description: "Which content type to search within",
+				},
+				top_k: {
+					type: "number",
+					description: "Max results (1-20, default 8)",
+				},
+			},
+			required: ["query", "scope"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const scopeMap: Record<string, string> = {
+				conversations: "mv2://conversations/",
+				documents:     "mv2://documents/",
+				summaries:     "mv2://summaries/",
+				screenshots:   "mv2://screenshots/",
+			};
+			const scope  = scopeMap[input.scope as string] ?? "mv2://conversations/";
+			const top_k  = Math.min(Math.max((input.top_k as number) ?? 8, 1), 20);
+			const resp   = await bridge.send<any[]>({
+				op:    "recall_scoped",
+				query: input.query as string,
+				scope,
+				top_k,
+			});
+			return resp.ok ? resp.data : { error: resp.error };
+		},
+	});
+
+	registry.register({
 		name: "get_active_app",
 		description:
 			"Returns the name of the app the user is currently focused on. Lightweight — no screen capture. Use for passive context: understanding what the user is working on without capturing their screen.",

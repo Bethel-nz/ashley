@@ -66,6 +66,14 @@ pub enum Request {
         until_iso: String,
         limit:     u8,
     },
+    /// Search memory restricted to a URI-prefix scope.
+    /// `scope` is a URI prefix like "mv2://conversations/", "mv2://documents/",
+    /// "mv2://summaries/", or a specific session "mv2://conversations/{session_id}".
+    RecallScoped {
+        query: String,
+        scope: String,
+        top_k: u8,
+    },
     /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
     IngestDocument {
         path:  String,
@@ -244,6 +252,25 @@ mod tests {
     }
 
     #[test]
+    fn test_recall_scoped_roundtrip() {
+        let req = Request::RecallScoped {
+            query: "JWT tokens".into(),
+            scope: "mv2://documents/".into(),
+            top_k: 5,
+        };
+        let bytes   = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::RecallScoped { query, scope, top_k } => {
+                assert_eq!(query, "JWT tokens");
+                assert_eq!(scope, "mv2://documents/");
+                assert_eq!(top_k, 5);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
     fn test_response_roundtrip() {
         let resp = Response {
             ok: true,
@@ -326,17 +353,6 @@ mod tests {
         };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
-        match decoded {
-            Request::CreatePlan { name, steps, .. } => {
-                assert_eq!(name, "morning");
-                assert_eq!(steps.len(), 1);
-                assert_eq!(steps[0].step_id, "s1");
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-}
- Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
             Request::CreatePlan { name, steps, .. } => {
                 assert_eq!(name, "morning");
