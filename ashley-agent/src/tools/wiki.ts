@@ -23,15 +23,18 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ToolRegistry } from "./registry";
 
-const DATA_DIR =
-	process.env.ASHLEY_DATA_DIR ?? `${process.env.HOME}/.ashley`;
-const WIKI_DIR = path.join(DATA_DIR, "wiki");
-const OUTPUTS_DIR = path.join(DATA_DIR, "outputs");
+// Dirs are computed lazily at call time so tests can override ASHLEY_DATA_DIR
+// by setting process.env before calling any wiki function.
+function dataDir(): string {
+	return process.env.ASHLEY_DATA_DIR ?? `${process.env.HOME}/.ashley`;
+}
+function wikiDir(): string { return path.join(dataDir(), "wiki"); }
+function outputsDir(): string { return path.join(dataDir(), "outputs"); }
 
 /** Called at startup — create dirs if missing. */
 export function ensureWikiDirs(): void {
-	fs.mkdirSync(WIKI_DIR, { recursive: true });
-	fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+	fs.mkdirSync(wikiDir(), { recursive: true });
+	fs.mkdirSync(outputsDir(), { recursive: true });
 }
 
 /** Sanitise a topic name into a safe directory slug. */
@@ -59,7 +62,7 @@ export function writeScoutFindings(
 	scoutIndex: number,
 	content: string,
 ): string {
-	const dir = path.join(WIKI_DIR, slug);
+	const dir = path.join(wikiDir(), slug);
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `scout-${scoutIndex}-${fileTs()}.md`);
 	fs.writeFileSync(file, content, "utf8");
@@ -81,13 +84,13 @@ export function registerWikiTools(registry: ToolRegistry): void {
 		},
 		requiresApproval: false,
 		execute: async () => {
-			if (!fs.existsSync(WIKI_DIR)) return { topics: [] };
+			if (!fs.existsSync(wikiDir())) return { topics: [] };
 
-			const entries = fs.readdirSync(WIKI_DIR, { withFileTypes: true });
+			const entries = fs.readdirSync(wikiDir(), { withFileTypes: true });
 			const topics = entries
 				.filter((e) => e.isDirectory())
 				.map((e) => {
-					const dir = path.join(WIKI_DIR, e.name);
+					const dir = path.join(wikiDir(), e.name);
 					const files = fs.readdirSync(dir);
 					const indexExists = files.includes("index.md");
 					const latest = files
@@ -131,7 +134,7 @@ export function registerWikiTools(registry: ToolRegistry): void {
 		execute: async (input) => {
 			const slug = input.topic_slug as string;
 			const includeRaw = (input.include_raw as boolean) ?? false;
-			const dir = path.join(WIKI_DIR, slug);
+			const dir = path.join(wikiDir(), slug);
 
 			if (!fs.existsSync(dir)) {
 				return { found: false, content: null };
@@ -199,7 +202,7 @@ export function registerWikiTools(registry: ToolRegistry): void {
 			const querySlug = input.query_slug as string;
 			const content = input.content as string;
 
-			const dir = path.join(OUTPUTS_DIR, topicSlug);
+			const dir = path.join(outputsDir(), topicSlug);
 			fs.mkdirSync(dir, { recursive: true });
 			const file = path.join(dir, `${querySlug}-${fileTs()}.md`);
 			fs.writeFileSync(file, content, "utf8");

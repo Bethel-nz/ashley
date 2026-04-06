@@ -3,6 +3,7 @@ import type { PlanExecutor } from "../executor";
 import { callLLM } from "../llm";
 import type { ToolRegistry } from "./registry";
 import { registerWikiTools } from "./wiki";
+import { registerResearchTools } from "./research";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
@@ -10,6 +11,7 @@ export function registerBuiltins(
 	executor: PlanExecutor,
 ): void {
 	registerWikiTools(registry);
+	registerResearchTools(registry);
 	registry.register({
 		name: "get_date_time",
 		description:
