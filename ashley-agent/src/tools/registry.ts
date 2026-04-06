@@ -39,6 +39,6 @@ export class ToolRegistry {
       if (!granted) throw new Error(`Tool "${name}" was denied by user`);
     }
 
-    return tool.execute(input);
+    return tool.execute(input, approve);
   }
 }

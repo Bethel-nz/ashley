@@ -50,8 +50,9 @@ export class PlanExecutor {
       );
 
       if (ready.length === 0) {
-        // Deadlock: pending steps exist but none can run (cycle or failed dep)
-        const planStatus = steps.some(s => s.status === "failed") ? "failed" : "failed";
+        // No step failed but nothing is runnable — dependency cycle in the DAG.
+        // Distinguish from a normal failure so callers can tell the difference.
+        const planStatus = steps.some(s => s.status === "failed") ? "failed" : "blocked";
         await this.bridge.send({ op: "complete_plan", id: planId, status: planStatus });
         return { status: planStatus, steps };
       }

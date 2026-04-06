@@ -399,7 +399,7 @@ export function registerBuiltins(
       required: ["name", "goal", "steps"],
     },
     requiresApproval: false,
-    execute: async (input) => {
+    execute: async (input, approve) => {
       const rawSteps = (input.steps as any[]);
       const stepDefs = rawSteps.map(s => ({
         step_id:    s.step_id as string,
@@ -420,8 +420,9 @@ export function registerBuiltins(
 
       const planId = (createResp.data as any).id as string;
 
-      // Execute the plan
-      const result = await executor.run(planId, async () => true);
+      // Execute the plan — forward real approval fn so guarded tools inside
+      // the plan (observe_screen, mouse_action, etc.) still prompt the user.
+      const result = await executor.run(planId, approve);
 
       // Build a summary of step outcomes
       const summary = result.steps.map(s => ({
