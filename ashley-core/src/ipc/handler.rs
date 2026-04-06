@@ -173,6 +173,21 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::BrowseHistory { since_iso, until_iso, limit } => {
+            crate::dbg!("browse_history", "range=[{}, {}] limit={}", since_iso, until_iso, limit);
+            let mut mv = state.memvid.lock().await;
+            match mv.timeline_range(&since_iso, &until_iso, limit) {
+                Ok(entries) => {
+                    crate::dbg!("browse_history:ok", "entries={}", entries.len());
+                    Response::ok(serde_json::json!({ "entries": entries }))
+                }
+                Err(e) => {
+                    crate::dbg!("browse_history:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
         Request::Notify { title, body } => {
             crate::dbg!("notify", "title={:?}", title);
             send_notification(&title, &body);

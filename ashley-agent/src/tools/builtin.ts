@@ -377,6 +377,46 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "browse_history",
+		description:
+			"Browse conversation history chronologically by time range. " +
+			"Returns frames in oldest-first order with previews — no semantic ranking. " +
+			"Use when the user asks 'what did we talk about last Tuesday?' or wants a log-style " +
+			"view of a time period. For keyword search within a window use query_memory_by_date instead.",
+		input_schema: {
+			type: "object",
+			properties: {
+				since: {
+					type: "string",
+					description: "Start of window — ISO 8601 UTC (e.g. '2026-04-06T00:00:00Z') or relative like 'yesterday', '3 days ago'",
+				},
+				until: {
+					type: "string",
+					description: "End of window — ISO 8601 UTC (e.g. '2026-04-06T23:59:59Z') or relative like 'today'",
+				},
+				limit: {
+					type: "number",
+					description: "Max entries to return (1-50, default 20)",
+				},
+			},
+			required: ["since", "until"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const since = resolveRelativeDate(input.since as string).start_iso;
+			const until = resolveRelativeDate(input.until as string).end_iso;
+			const limit = Math.min(Math.max((input.limit as number) ?? 20, 1), 50);
+			const resp  = await bridge.send<{ entries: any[] }>({
+				op:        "browse_history",
+				since_iso: since,
+				until_iso: until,
+				limit,
+			});
+			return resp.data ?? { entries: [] };
+		},
+	});
+
+	registry.register({
 		name: "get_active_app",
 		description:
 			"Returns the name of the app the user is currently focused on. Lightweight — no screen capture. Use for passive context: understanding what the user is working on without capturing their screen.",

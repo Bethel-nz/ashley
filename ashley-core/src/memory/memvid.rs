@@ -149,6 +149,52 @@ impl MemvidStore {
         Ok(hits)
     }
 
+    /// Return frames from the time index within a UTC timestamp range.
+    ///
+    /// Unlike `search_by_date_range` (which applies semantic scoring and uses the
+    /// stored `timestamp` tag), this uses the memvid time index (ingestion time) to
+    /// do a fast chronological scan with no scoring. Returns frames ordered oldest-first.
+    ///
+    /// `since_iso` and `until_iso` are ISO 8601 strings (e.g. "2026-04-06T00:00:00Z").
+    /// `limit` is capped at 255; 0 is treated as 50.
+    pub fn timeline_range(
+        &mut self,
+        since_iso: &str,
+        until_iso: &str,
+        limit:     u8,
+    ) -> Result<Vec<serde_json::Value>> {
+        use std::num::NonZeroU64;
+        use memvid_core::TimelineQuery;
+
+        let start_ts = chrono::DateTime::parse_from_rfc3339(since_iso)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let end_ts = chrono::DateTime::parse_from_rfc3339(until_iso)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(i64::MAX);
+
+        let cap = NonZeroU64::new(limit as u64)
+            .unwrap_or_else(|| NonZeroU64::new(50).unwrap());
+
+        let query = TimelineQuery::builder()
+            .since(start_ts)
+            .until(end_ts)
+            .limit(cap)
+            .build();
+
+        let entries = self.mem.timeline(query)?;
+
+        Ok(entries
+            .iter()
+            .map(|e| serde_json::json!({
+                "frame_id":  e.frame_id,
+                "timestamp": e.timestamp,
+                "preview":   e.preview,
+                "uri":       e.uri,
+            }))
+            .collect())
+    }
+
     fn do_search(
         &mut self,
         query:       &str,
@@ -372,6 +418,27 @@ mod tests {
         ).unwrap();
 
         assert_eq!(hits.len(), 0, "March frame should not appear in April range");
+    }
+
+    #[test]
+    fn test_timeline_range_returns_frames_in_window() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        // Store three turns sequentially (ingestion time is effectively now for all)
+        store.put_raw_turn("morning standup", "Noted", "s1", "2026-04-06T09:00:00Z").unwrap();
+        store.put_raw_turn("afternoon review", "Done",  "s1", "2026-04-06T14:00:00Z").unwrap();
+
+        // Request a wide range — both frames should be in the timeline
+        let entries = store.timeline_range(
+            "2026-04-06T00:00:00Z",
+            "2026-04-06T23:59:59Z",
+            50,
+        ).unwrap();
+
+        // At least one entry returned (time index is based on ingestion time, not tag timestamp)
+        assert!(!entries.is_empty(), "timeline should return at least one entry");
     }
 
     #[test]

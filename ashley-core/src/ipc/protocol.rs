@@ -57,6 +57,15 @@ pub enum Request {
         end_iso:   String,
         top_k:     u8,
     },
+    /// Return frames from the time index in a UTC timestamp range, oldest-first.
+    /// No semantic scoring — pure chronological scan.
+    /// `since_iso` and `until_iso` are ISO 8601 (e.g. "2026-04-06T00:00:00Z").
+    /// `limit` caps results (0 = 50).
+    BrowseHistory {
+        since_iso: String,
+        until_iso: String,
+        limit:     u8,
+    },
     /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
     IngestDocument {
         path:  String,
@@ -317,6 +326,17 @@ mod tests {
         };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::CreatePlan { name, steps, .. } => {
+                assert_eq!(name, "morning");
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].step_id, "s1");
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+}
+ Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
             Request::CreatePlan { name, steps, .. } => {
                 assert_eq!(name, "morning");
