@@ -38,6 +38,27 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 status:     String! @indexed
                 created_at: String!
             }
+
+            define collection plans if not exists {
+                name:         String! @indexed
+                goal:         String!
+                trigger_kind: String! @indexed
+                status:       String! @indexed
+                created_at:   String! @indexed
+                completed_at: String
+            }
+
+            define collection plan_steps if not exists {
+                plan_id:     String! @indexed
+                step_id:     String! @indexed
+                tool:        String! @indexed
+                status:      String! @indexed
+                depends_on:  String!
+                input_json:  String!
+                result_json: String
+                created_at:  String!
+                executed_at: String
+            }
         }
     "#.to_string()).await?;
 
