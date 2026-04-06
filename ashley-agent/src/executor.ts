@@ -1,5 +1,6 @@
 // ashley-agent/src/executor.ts
 import type { AshleyBridge } from "./bridge";
+import { getGuardrails } from "./guardrails";
 import type { ApprovalFn, ToolRegistry } from "./tools/registry";
 
 export interface PlanStep {
@@ -19,6 +20,17 @@ export interface PlanResult {
 export interface ResumeOptions {
 	/** Reset failed steps to pending and retry them. Default: false. */
 	retryFailed?: boolean;
+}
+
+const DEBUG = !!process.env.ASHLEY_DEBUG;
+function dbg(label: string, data?: unknown) {
+	if (!DEBUG) return;
+	console.error(`\x1b[2m[dbg:${label}]\x1b[0m`, data === undefined ? "" : JSON.stringify(data, null, 2));
+}
+
+// Exponential backoff: 500ms, 1000ms, 2000ms, cap at 8s
+function backoffMs(attempt: number): number {
+	return Math.min(500 * 2 ** attempt, 8_000);
 }
 
 export class PlanExecutor {
@@ -69,6 +81,8 @@ export class PlanExecutor {
 	}
 
 	async run(planId: string, approve: ApprovalFn): Promise<PlanResult> {
+		const g = getGuardrails();
+
 		// Load the plan (steps come from lookup join in get_plan)
 		const resp = await this.bridge.send<any>({ op: "get_plan", id: planId });
 		if (!resp.ok) throw new Error(`get_plan failed: ${resp.error}`);
@@ -81,6 +95,15 @@ export class PlanExecutor {
 			input_json: s.input_json,
 			result_json: s.result_json ?? null,
 		}));
+
+		// Guard: reject oversized plans immediately
+		if (steps.length > g.maxPlanSteps) {
+			await this.bridge.send({ op: "complete_plan", id: planId, status: "failed" });
+			return {
+				status: "failed",
+				steps: steps.map((s) => ({ ...s, status: s.status === "pending" ? "failed" : s.status })),
+			};
+		}
 
 		// DAG execution loop
 		while (true) {
@@ -97,20 +120,17 @@ export class PlanExecutor {
 
 			if (ready.length === 0) {
 				// No step failed but nothing is runnable — dependency cycle in the DAG.
-				// Distinguish from a normal failure so callers can tell the difference.
-				const planStatus = steps.some((s) => s.status === "failed")
-					? "failed"
-					: "blocked";
-				await this.bridge.send({
-					op: "complete_plan",
-					id: planId,
-					status: planStatus,
-				});
+				const planStatus = steps.some((s) => s.status === "failed") ? "failed" : "blocked";
+				await this.bridge.send({ op: "complete_plan", id: planId, status: planStatus });
 				return { status: planStatus, steps };
 			}
 
-			// Execute first ready step (sequential)
 			const step = ready[0]!;
+
+			// Ghost guard: if a step is somehow already running in Aurora, skip dispatch.
+			// Catches duplicate resume() calls racing on the same plan.
+			if (step.status === "running") continue;
+
 			step.status = "running";
 			await this.bridge.send({
 				op: "update_plan_step",
@@ -120,15 +140,34 @@ export class PlanExecutor {
 				result_json: null,
 			});
 
+			dbg(`plan:step_start ${step.step_id}`, { tool: step.tool });
+
+			// Per-step retry loop with exponential backoff
 			let output: unknown;
-			let stepStatus: string;
-			try {
-				const input = JSON.parse(step.input_json || "{}");
-				output = await this.registry.dispatch(step.tool, input, approve);
-				stepStatus = "done";
-			} catch (e) {
-				output = { error: String(e) };
-				stepStatus = "failed";
+			let stepStatus = "failed";
+			let lastAttempt = 0;
+			for (let attempt = 0; attempt <= g.maxStepRetries; attempt++) {
+				lastAttempt = attempt;
+				if (attempt > 0) {
+					await new Promise((r) => setTimeout(r, backoffMs(attempt - 1)));
+				}
+				try {
+					const input = JSON.parse(step.input_json || "{}");
+					// Race dispatch against a timeout signal
+					const timeoutSignal = AbortSignal.timeout(g.stepTimeoutMs);
+					output = await Promise.race([
+						this.registry.dispatch(step.tool, input, approve),
+						new Promise<never>((_, reject) =>
+							timeoutSignal.addEventListener("abort", () =>
+								reject(new Error(`step ${step.step_id} timed out after ${g.stepTimeoutMs}ms`)),
+							),
+						),
+					]);
+					stepStatus = "done";
+					break;
+				} catch (e) {
+					output = { error: String(e), attempt };
+				}
 			}
 
 			const resultJson = JSON.stringify(output);
@@ -143,25 +182,18 @@ export class PlanExecutor {
 				result_json: resultJson,
 			});
 
+			dbg(`plan:step ${step.step_id}`, { tool: step.tool, status: stepStatus, attempt: lastAttempt, result: output });
+
 			// A failed step stops the chain — abort
 			if (stepStatus === "failed") {
-				await this.bridge.send({
-					op: "complete_plan",
-					id: planId,
-					status: "failed",
-				});
+				await this.bridge.send({ op: "complete_plan", id: planId, status: "failed" });
 				return { status: "failed", steps };
 			}
 		}
 
-		const finalStatus = steps.every((s) => s.status === "done")
-			? "completed"
-			: "failed";
-		await this.bridge.send({
-			op: "complete_plan",
-			id: planId,
-			status: finalStatus,
-		});
+		const finalStatus = steps.every((s) => s.status === "done") ? "completed" : "failed";
+		await this.bridge.send({ op: "complete_plan", id: planId, status: finalStatus });
+		dbg("plan:complete", { plan_id: planId, status: finalStatus, steps: steps.map((s) => ({ id: s.step_id, status: s.status })) });
 		return { status: finalStatus, steps };
 	}
 }
