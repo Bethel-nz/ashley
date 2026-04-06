@@ -130,6 +130,17 @@ pub enum Request {
         /// Target status — typically "pending" to re-run, or "failed" to mark abandoned.
         status:  String,
     },
+    /// Mark a step as skipped — treated like done for dependency resolution.
+    SkipPlanStep {
+        plan_id: String,
+        step_id: String,
+    },
+    /// Merge a JSON patch into a pending step's stored input_json.
+    PatchPlanStepInput {
+        plan_id:    String,
+        step_id:    String,
+        patch_json: String,
+    },
     /// Fetch the last N turns (oldest-first). Used at startup for warm greeting.
     FetchRecentTurns {
         n: u8,

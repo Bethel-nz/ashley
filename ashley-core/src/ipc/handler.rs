@@ -8,7 +8,7 @@ use crate::memory::{
     facts::{upsert_fact, delete_fact},
     commitments::{create_commitment, list_commitments, update_commitment_status},
     reminders::create_reminder,
-    plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, StepDef as PlanStepDef},
+    plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, skip_step, patch_step_input, StepDef as PlanStepDef},
 };
 use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
@@ -341,6 +341,22 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match fetch_recent(&state.db, n as usize).await {
                 Ok(turns) => Response::ok(serde_json::to_value(turns).unwrap()),
                 Err(e)    => Response::err(e.to_string()),
+            }
+        }
+
+        Request::SkipPlanStep { plan_id, step_id } => {
+            crate::dbg!("skip_plan_step", "plan={:?} step={:?}", plan_id, step_id);
+            match skip_step(&state.db, &plan_id, &step_id).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::PatchPlanStepInput { plan_id, step_id, patch_json } => {
+            crate::dbg!("patch_plan_step_input", "plan={:?} step={:?}", plan_id, step_id);
+            match patch_step_input(&state.db, &plan_id, &step_id, &patch_json).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 

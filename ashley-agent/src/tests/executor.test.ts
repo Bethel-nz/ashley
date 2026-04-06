@@ -290,4 +290,133 @@ describe("PlanExecutor", () => {
 		// No update_plan_step calls
 		expect(calls.filter((c) => c.op === "update_plan_step").length).toBe(0);
 	});
+
+	// ── Constraints ───────────────────────────────────────────────────────────
+
+	it("skips downstream steps when skip_if condition is met", async () => {
+		const steps: PlanStep[] = [
+			{
+				step_id: "s1", tool: "tool_1", status: "pending", depends_on: [],
+				input_json: "{}", result_json: null,
+				constraints_json: JSON.stringify({
+					skip_if: [{ path: "$.empty_result", op: "eq", value: true, skip: ["s2"] }],
+				}),
+			},
+			{
+				step_id: "s2", tool: "tool_2", status: "pending", depends_on: ["s1"],
+				input_json: "{}", result_json: null, constraints_json: null,
+			},
+		];
+
+		const { bridge, calls } = makeMockBridge(steps);
+		const registry = {
+			dispatch: async (name: string) => {
+				if (name === "tool_1") return { empty_result: true };
+				return { done: true };
+			},
+			toTools: () => [], register: () => {},
+		} as unknown as ToolRegistry;
+
+		const executor = new PlanExecutor(bridge, registry);
+		const result = await executor.run("plan-1", approve);
+
+		expect(result.status).toBe("completed");
+		// s2 must never have been dispatched
+		const dispatched = calls
+			.filter((c) => c.op === "update_plan_step" && c.status === "running")
+			.map((c) => c.step_id);
+		expect(dispatched).not.toContain("s2");
+		expect(calls.some((c) => c.op === "skip_plan_step" && c.step_id === "s2")).toBe(true);
+	});
+
+	it("plan is completed when all steps are done or skipped", async () => {
+		const steps: PlanStep[] = [
+			{
+				step_id: "s1", tool: "tool_1", status: "pending", depends_on: [],
+				input_json: "{}", result_json: null,
+				constraints_json: JSON.stringify({
+					skip_if: [{ path: "$.skip_rest", op: "eq", value: true, skip: ["s2", "s3"] }],
+				}),
+			},
+			{ step_id: "s2", tool: "tool_2", status: "pending", depends_on: ["s1"], input_json: "{}", result_json: null, constraints_json: null },
+			{ step_id: "s3", tool: "tool_3", status: "pending", depends_on: ["s1"], input_json: "{}", result_json: null, constraints_json: null },
+		];
+
+		const { bridge } = makeMockBridge(steps);
+		const registry = {
+			dispatch: async () => ({ skip_rest: true }),
+			toTools: () => [], register: () => {},
+		} as unknown as ToolRegistry;
+
+		const executor = new PlanExecutor(bridge, registry);
+		const result = await executor.run("plan-1", approve);
+		expect(result.status).toBe("completed");
+	});
+
+	it("forwards step output into a downstream step's input via constraints", async () => {
+		const steps: PlanStep[] = [
+			{
+				step_id: "s1", tool: "tool_1", status: "pending", depends_on: [],
+				input_json: "{}", result_json: null,
+				constraints_json: JSON.stringify({
+					forward: [{ to_step: "s2", mapping: { user_name: "$.name" } }],
+				}),
+			},
+			{
+				step_id: "s2", tool: "tool_2", status: "pending", depends_on: ["s1"],
+				input_json: "{}", result_json: null, constraints_json: null,
+			},
+		];
+
+		let s2ReceivedInput: unknown;
+		const { bridge, calls } = makeMockBridge(steps);
+		const registry = {
+			dispatch: async (name: string, input: unknown) => {
+				if (name === "tool_1") return { name: "Bethel" };
+				s2ReceivedInput = input;
+				return { done: true };
+			},
+			toTools: () => [], register: () => {},
+		} as unknown as ToolRegistry;
+
+		const executor = new PlanExecutor(bridge, registry);
+		await executor.run("plan-1", approve);
+
+		expect((s2ReceivedInput as any).user_name).toBe("Bethel");
+		expect(calls.some((c) => c.op === "patch_plan_step_input" && c.step_id === "s2")).toBe(true);
+	});
+
+	it("skipped steps satisfy dependencies for downstream steps", async () => {
+		// s1 → s2 (will be skipped) → s3
+		// If s2 is skipped, s3 should still run (s2 counts as satisfied)
+		const steps: PlanStep[] = [
+			{
+				step_id: "s1", tool: "tool_1", status: "pending", depends_on: [],
+				input_json: "{}", result_json: null,
+				constraints_json: JSON.stringify({
+					skip_if: [{ path: "$.skip_s2", op: "eq", value: true, skip: ["s2"] }],
+				}),
+			},
+			{ step_id: "s2", tool: "tool_2", status: "pending", depends_on: ["s1"], input_json: "{}", result_json: null, constraints_json: null },
+			{ step_id: "s3", tool: "tool_3", status: "pending", depends_on: ["s2"], input_json: "{}", result_json: null, constraints_json: null },
+		];
+
+		const dispatched: string[] = [];
+		const { bridge } = makeMockBridge(steps);
+		const registry = {
+			dispatch: async (name: string) => {
+				dispatched.push(name);
+				return { skip_s2: true };
+			},
+			toTools: () => [], register: () => {},
+		} as unknown as ToolRegistry;
+
+		const executor = new PlanExecutor(bridge, registry);
+		const result = await executor.run("plan-1", approve);
+
+		expect(result.status).toBe("completed");
+		expect(dispatched).toContain("tool_1");
+		expect(dispatched).not.toContain("tool_2"); // skipped
+		expect(dispatched).toContain("tool_3");      // runs because s2 (skipped) satisfies its dep
+	});
 });

@@ -397,17 +397,48 @@ export function registerBuiltins(
 					items: {
 						type: "object",
 						properties: {
-							step_id: {
-								type: "string",
-								description: "Local ID for this step, e.g. 's1', 's2'",
-							},
+							step_id: { type: "string", description: "Local ID for this step, e.g. 's1', 's2'" },
 							tool: { type: "string", description: "Name of the tool to call" },
 							input: { type: "object", description: "Arguments for the tool" },
 							depends_on: {
 								type: "array",
 								items: { type: "string" },
+								description: "step_ids that must complete before this step runs. Empty array means no dependencies.",
+							},
+							constraints: {
+								type: "object",
 								description:
-									"step_ids that must complete before this step runs. Empty array means no dependencies.",
+									"Optional. Declarative rules that fire after this step succeeds. " +
+									"skip_if: skip downstream steps when a condition on this step's output is met. " +
+									"forward: inject fields from this step's output into a downstream step's input. " +
+									"Example: { skip_if: [{ path: '$.items', op: 'empty', skip: ['s3'] }], " +
+									"forward: [{ to_step: 's2', mapping: { user: '$.name' } }] }",
+								properties: {
+									skip_if: {
+										type: "array",
+										items: {
+											type: "object",
+											properties: {
+												path:  { type: "string", description: "JSONPath on this step's result, e.g. '$.count'" },
+												op:    { type: "string", enum: ["eq", "neq", "lt", "gt", "lte", "gte", "empty", "not_empty"] },
+												value: { description: "Comparison target (not needed for empty/not_empty)" },
+												skip:  { type: "array", items: { type: "string" }, description: "step_ids to skip" },
+											},
+											required: ["path", "op", "skip"],
+										},
+									},
+									forward: {
+										type: "array",
+										items: {
+											type: "object",
+											properties: {
+												to_step: { type: "string", description: "Target step_id" },
+												mapping: { type: "object", description: "{ targetInputKey: '$.sourceResultPath' }" },
+											},
+											required: ["to_step", "mapping"],
+										},
+									},
+								},
 							},
 						},
 						required: ["step_id", "tool", "input", "depends_on"],
@@ -424,6 +455,7 @@ export function registerBuiltins(
 				tool: s.tool as string,
 				input_json: JSON.stringify(s.input ?? {}),
 				depends_on: (s.depends_on as string[]) ?? [],
+				constraints_json: s.constraints ? JSON.stringify(s.constraints) : null,
 			}));
 
 			// Create plan in Aurora

@@ -263,6 +263,75 @@ pub async fn list_plans(db: &Aurora, status: &str) -> Result<Vec<Plan>> {
     }
 }
 
+/// Mark a step as "skipped" — treated like "done" for dependency resolution.
+pub async fn skip_step(db: &Aurora, plan_id: &str, step_id: &str) -> Result<()> {
+    update_step(db, plan_id, step_id, "skipped", None).await
+}
+
+/// Merge a JSON patch into a step's stored input_json.
+/// Used by the constraint forward mapping to inject upstream results.
+pub async fn patch_step_input(
+    db: &Aurora,
+    plan_id: &str,
+    step_id: &str,
+    patch_json: &str,
+) -> Result<()> {
+    // Read current input
+    let aql = format!(r#"
+        query {{
+            plan_steps(where: {{
+                and: [
+                    {{ plan_id: {{ eq: "{}" }} }},
+                    {{ step_id: {{ eq: "{}" }} }}
+                ]
+            }}) {{
+                input_json
+            }}
+        }}
+    "#, aql_escape(plan_id), aql_escape(step_id));
+
+    let result = db.execute(aql).await?;
+    let current_json = if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
+        q.documents
+            .first()
+            .and_then(|d| d.data.get("input_json"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}")
+            .to_string()
+    } else {
+        "{}".to_string()
+    };
+
+    // Merge patch into current
+    let mut base: serde_json::Value = serde_json::from_str(&current_json).unwrap_or(serde_json::json!({}));
+    let patch: serde_json::Value = serde_json::from_str(patch_json)?;
+    if let (serde_json::Value::Object(ref mut b), serde_json::Value::Object(ref ext)) = (&mut base, &patch) {
+        b.extend(ext.clone());
+    }
+    let merged = serde_json::to_string(&base)?;
+
+    let update_aql = format!(r#"
+        mutation {{
+            update(
+                collection: "plan_steps",
+                data: {{ input_json: "{}" }},
+                where: {{
+                    and: [
+                        {{ plan_id: {{ eq: "{}" }} }},
+                        {{ step_id: {{ eq: "{}" }} }}
+                    ]
+                }}
+            ) {{ _sid }}
+        }}
+    "#,
+        aql_escape(&merged),
+        aql_escape(plan_id),
+        aql_escape(step_id),
+    );
+    db.execute(update_aql).await?;
+    Ok(())
+}
+
 fn parse_depends_on(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }

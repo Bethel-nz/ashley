@@ -56,6 +56,7 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 depends_on:  String!
                 input_json:  String!
                 result_json: String
+                constraints_json: String
                 created_at:  String!
                 executed_at: String
             }
