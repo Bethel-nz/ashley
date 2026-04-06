@@ -8,6 +8,7 @@ use crate::memory::{
     facts::{upsert_fact, delete_fact},
     commitments::{create_commitment, list_commitments, update_commitment_status},
     reminders::create_reminder,
+    plans::{create_plan, get_plan, update_step, complete_plan, StepDef as PlanStepDef},
 };
 use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
@@ -266,6 +267,45 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match create_reminder(&state.db, &title, body.as_deref(), &remind_at).await {
                 Ok(id)  => Response::ok(serde_json::json!({ "id": id })),
                 Err(e)  => Response::err(e.to_string()),
+            }
+        }
+
+        Request::CreatePlan { name, goal, trigger_kind, steps } => {
+            crate::dbg!("create_plan", "name={:?} steps={}", name, steps.len());
+            let step_defs = steps.into_iter().map(|s| PlanStepDef {
+                step_id:    s.step_id,
+                tool:       s.tool,
+                input_json: s.input_json,
+                depends_on: s.depends_on,
+            }).collect();
+            match create_plan(&state.db, &name, &goal, &trigger_kind, step_defs).await {
+                Ok(id)  => Response::ok(serde_json::json!({ "id": id })),
+                Err(e)  => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetPlan { id } => {
+            crate::dbg!("get_plan", "id={:?}", id);
+            match get_plan(&state.db, &id).await {
+                Ok(Some(plan)) => Response::ok(serde_json::to_value(plan).unwrap()),
+                Ok(None)       => Response::err(format!("plan not found: {id}")),
+                Err(e)         => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpdatePlanStep { plan_id, step_id, status, result_json } => {
+            crate::dbg!("update_plan_step", "plan={:?} step={:?} status={:?}", plan_id, step_id, status);
+            match update_step(&state.db, &plan_id, &step_id, &status, result_json.as_deref()).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::CompletePlan { id, status } => {
+            crate::dbg!("complete_plan", "id={:?} status={:?}", id, status);
+            match complete_plan(&state.db, &id, &status).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 

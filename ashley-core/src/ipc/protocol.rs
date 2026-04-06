@@ -1,6 +1,14 @@
 // ashley-core/src/ipc/protocol.rs
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StepDef {
+    pub step_id:    String,
+    pub tool:       String,
+    pub input_json: String,
+    pub depends_on: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -83,6 +91,29 @@ pub enum Request {
         title:     String,
         body:      Option<String>,
         remind_at: String,   // ISO 8601, e.g. "2026-04-06T09:00:00Z"
+    },
+    /// Create a multi-step execution plan and persist all steps.
+    CreatePlan {
+        name:         String,
+        goal:         String,
+        trigger_kind: String,
+        steps:        Vec<StepDef>,
+    },
+    /// Load a plan with all its steps (via lookup join).
+    GetPlan {
+        id: String,
+    },
+    /// Mark a step as running/done/failed and write its result.
+    UpdatePlanStep {
+        plan_id:     String,
+        step_id:     String,
+        status:      String,
+        result_json: Option<String>,
+    },
+    /// Mark the overall plan as completed/failed/cancelled.
+    CompletePlan {
+        id:     String,
+        status: String,
     },
     Query { aql: String },
 }
@@ -194,6 +225,31 @@ mod tests {
             Request::MouseAction { x, y, .. } => {
                 assert_eq!(x, Some(100));
                 assert_eq!(y, Some(200));
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn test_create_plan_roundtrip() {
+        let req = Request::CreatePlan {
+            name:         "morning".into(),
+            goal:         "Start the day".into(),
+            trigger_kind: "user_request".into(),
+            steps: vec![StepDef {
+                step_id:    "s1".into(),
+                tool:       "get_date_time".into(),
+                input_json: "{}".into(),
+                depends_on: vec![],
+            }],
+        };
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::CreatePlan { name, steps, .. } => {
+                assert_eq!(name, "morning");
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].step_id, "s1");
             }
             _ => panic!("wrong variant"),
         }
