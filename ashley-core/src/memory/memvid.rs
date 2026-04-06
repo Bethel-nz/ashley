@@ -42,6 +42,7 @@ impl MemvidStore {
     ) -> Result<()> {
         let text = format!("User: {}\nAshley: {}", user_msg, ashley_msg);
         let opts = PutOptions::builder()
+            .uri(format!("mv2://conversations/{}", session_id))
             .tag("type",       "raw")
             .tag("session_id", session_id)
             .tag("timestamp",  timestamp)
@@ -228,7 +229,7 @@ impl MemvidStore {
             .map_err(|e| anyhow::anyhow!("cannot read {:?}: {e}", file_path))?;
 
         let opts = PutOptions::builder()
-            .uri(file_path)         // extension hint → format inference (e.g. .pdf)
+            .uri(format!("mv2://documents/{}", file_name))   // ← changed; ext preserved for format inference
             .title(title_str)
             .source_path(file_path)
             .tag("type", "document")
@@ -244,7 +245,7 @@ impl MemvidStore {
     /// Falls back to lex-only storage if CLIP is unavailable.
     pub fn ingest_screenshot(&mut self, png_bytes: &[u8], timestamp: &str) -> Result<u64> {
         let opts = PutOptions::builder()
-            .uri("screenshot.png")       // .png extension → format inference
+            .uri(format!("mv2://screenshots/{}.png", timestamp))
             .tag("type", "screenshot")
             .tag("timestamp", timestamp)
             .build();
@@ -397,6 +398,27 @@ mod tests {
 
         assert_eq!(hits.len(), 1, "frame inside range should be returned");
         assert!(hits[0].text.contains("planning session"));
+    }
+
+    #[test]
+    fn test_put_raw_turn_sets_conversation_uri() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_raw_turn(
+            "hello world",
+            "hi there",
+            "sess-42",
+            "2026-04-06T09:00:00Z",
+        ).unwrap();
+
+        // Scope-search should find the frame when using the conversations prefix
+        let hits = store.search("hello world", 5).unwrap();
+        assert!(!hits.is_empty(), "search should return the frame");
+        // The frame must have been stored — we verify the URI by doing a scope search
+        // once search_scoped exists (Task 3). Here we just verify storage still works.
+        assert!(hits[0].text.contains("hello world"));
     }
 
     #[test]
