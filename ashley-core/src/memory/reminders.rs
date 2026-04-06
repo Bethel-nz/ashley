@@ -22,6 +22,11 @@ pub async fn create_reminder(
     remind_at: &str,
 ) -> Result<String> {
     let created_at = chrono::Utc::now().to_rfc3339();
+    // Normalize remind_at to "Z" suffix so lexicographic lte comparison is consistent.
+    // "2026-04-06T10:00:00Z" < "2026-04-06T10:00:00+00:00" because 'Z' > '+' in ASCII.
+    let remind_at_norm = chrono::DateTime::parse_from_rfc3339(remind_at)
+        .map(|dt| dt.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|_| remind_at.to_string());
     let body_val = match body {
         Some(b) => format!(r#""{}""#, aql_escape(b)),
         None    => "null".to_string(),
@@ -40,7 +45,7 @@ pub async fn create_reminder(
     "#,
         aql_escape(title),
         body_val,
-        aql_escape(remind_at),
+        aql_escape(&remind_at_norm),
         aql_escape(&created_at),
     );
 
@@ -56,7 +61,8 @@ pub async fn create_reminder(
 }
 
 pub async fn list_due(db: &Aurora) -> Result<Vec<Reminder>> {
-    let now = chrono::Utc::now().to_rfc3339();
+    // Use same Z-suffix format as stored remind_at values for correct lexicographic lte.
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let aql = format!(r#"
         query {{
             reminders(where: {{

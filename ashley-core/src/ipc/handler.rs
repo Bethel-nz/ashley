@@ -14,12 +14,15 @@ use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, s
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
 use crate::vision::{capture, window::{self, get_active_app}};
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 
 pub struct AppState {
     pub db:           Aurora,
     pub memvid:       Arc<Mutex<MemvidStore>>,
-    pub watch_active: WatchFlag,   // AtomicBool — controls background watcher
+    pub watch_active: WatchFlag,
+    /// Write channel to the currently connected client (None when no client connected).
+    /// Used by push_event() to send unsolicited frames.
+    pub conn_tx:      Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Response {

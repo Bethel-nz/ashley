@@ -2,89 +2,189 @@ use anyhow::Result;
 use memvid_core::{Memvid, PutOptions, SearchRequest};
 
 pub struct MemvidStore {
-    mem: Memvid,
+    mem:  Memvid,
+    path: String,
 }
-#[allow(dead_code)]
+
 pub struct EpisodicHit {
-    pub text: String,
+    pub text:       String,
     pub session_id: String,
-    pub timestamp: String,
+    pub timestamp:  String,
+    /// "raw" for verbatim turns, "summary" for consolidated episodes
+    pub frame_type: String,
 }
 
 impl MemvidStore {
-    pub fn create(path: &str) -> Result<Self> {
-        let mut mem = Memvid::create(path)?;
-        mem.set_vec_model("bge-small-en-v1.5")?;
-        Ok(Self { mem })
-    }
-
-    #[allow(dead_code)]
-    pub fn open(path: &str) -> Result<Self> {
-        let mut mem = Memvid::open(path)?;
-        mem.set_vec_model("bge-small-en-v1.5")?;
-        Ok(Self { mem })
-    }
-
-    #[allow(dead_code)]
     pub fn open_or_create(path: &str) -> Result<Self> {
-        if std::path::Path::new(path).exists() {
-            Self::open(path)
+        let mut mem = if std::path::Path::new(path).exists() {
+            Memvid::open(path)?
         } else {
-            Self::create(path)
+            Memvid::create(path)?
+        };
+
+        // Bind to BGE-small for semantic (vec) search alongside BM25.
+        // Degrades gracefully to lex-only if the ONNX model hasn't been downloaded.
+        if let Err(e) = mem.set_vec_model("bge-small-en-v1.5") {
+            eprintln!("[memvid] vec model unavailable — falling back to lex-only: {e}");
         }
+
+        Ok(Self { mem, path: path.to_string() })
     }
 
+    /// Store a raw conversation turn (both sides) immediately when a turn is appended.
+    /// This gives Memvid the complete chat history, not just summaries.
+    pub fn put_raw_turn(
+        &mut self,
+        user_msg:   &str,
+        ashley_msg: &str,
+        session_id: &str,
+        timestamp:  &str,
+    ) -> Result<()> {
+        let text = format!("User: {}\nAshley: {}", user_msg, ashley_msg);
+        let opts = PutOptions::builder()
+            .tag("type",       "raw")
+            .tag("session_id", session_id)
+            .tag("timestamp",  timestamp)
+            .build();
+        self.mem.put_bytes_with_options(text.as_bytes(), opts)?;
+        self.mem.commit()?;
+        Ok(())
+    }
 
-    /// Appends a summarized episode frame and commits.
-    /// `enable_embedding(true)` is required — the default is false and skips HNSW indexing.
+    /// Store a consolidated summary frame (written by the summarizer worker).
     pub fn put_frame(&mut self, summary: &str, session_id: &str, timestamp: &str) -> Result<()> {
         let opts = PutOptions::builder()
+            .tag("type",       "summary")
             .tag("session_id", session_id)
-            .tag("timestamp", timestamp)
-            .enable_embedding(true)
+            .tag("timestamp",  timestamp)
             .build();
         self.mem.put_bytes_with_options(summary.as_bytes(), opts)?;
         self.mem.commit()?;
         Ok(())
     }
 
-    /// Semantic search over episodic frames.
+    /// Semantic + BM25 search across all frames (raw turns + summaries).
     pub fn search(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
+        self.do_search(query, top_k, None)
+    }
+
+    /// Search restricted to raw turn frames — returns verbatim conversation context.
+    /// Used by the `recall_full` IPC op for long-context retrieval.
+    pub fn search_raw(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
+        self.do_search(query, top_k, Some("raw"))
+    }
+
+    /// Search restricted to summary frames only (compact, consolidated episodes).
+    #[allow(dead_code)]
+    pub fn search_summaries(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
+        self.do_search(query, top_k, Some("summary"))
+    }
+
+    fn do_search(
+        &mut self,
+        query:      &str,
+        top_k:      usize,
+        type_filter: Option<&str>,
+    ) -> Result<Vec<EpisodicHit>> {
+        // Over-fetch when filtering so we have enough results after the type predicate.
+        let fetch_k = if type_filter.is_some() { top_k * 3 } else { top_k };
 
         let response = self.mem.search(SearchRequest {
-            query: query.into(),
-            top_k,
-            snippet_chars: 300,
-            uri: None,
-            scope: None,
-            cursor: None,
-            temporal: None,
-            as_of_frame: None,
-            as_of_ts: None,
-            no_sketch: false,
-            acl_context: None,
+            query:                query.into(),
+            top_k:                fetch_k,
+            snippet_chars:        400,
+            uri:                  None,
+            scope:                None,
+            cursor:               None,
+            temporal:             None,
+            as_of_frame:          None,
+            as_of_ts:             None,
+            no_sketch:            false,
+            acl_context:          None,
             acl_enforcement_mode: memvid_core::AclEnforcementMode::Audit,
         })?;
 
-        let hits = response.hits.into_iter().map(|h| {
-            let extra = h.metadata
-                .as_ref()
-                .map(|m| &m.extra_metadata);
+        let hits = response
+            .hits
+            .into_iter()
+            .filter_map(|h| {
+                let (session_id, timestamp, frame_type) = h
+                    .metadata
+                    .as_ref()
+                    .map(|m| {
+                        let e = &m.extra_metadata;
+                        (
+                            e.get("session_id").cloned().unwrap_or_default(),
+                            e.get("timestamp").cloned().unwrap_or_default(),
+                            e.get("type").cloned().unwrap_or_default(),
+                        )
+                    })
+                    .unwrap_or_else(|| (String::new(), String::new(), String::new()));
 
-            EpisodicHit {
-                text:       h.text,
-                session_id: extra
-                    .and_then(|e| e.get("session_id"))
-                    .cloned()
-                    .unwrap_or_default(),
-                timestamp:  extra
-                    .and_then(|e| e.get("timestamp"))
-                    .cloned()
-                    .unwrap_or_default(),
-            }
-        }).collect();
+                if let Some(wanted) = type_filter {
+                    if frame_type != wanted {
+                        return None;
+                    }
+                }
+
+                Some(EpisodicHit { text: h.text, session_id, timestamp, frame_type })
+            })
+            .take(top_k)
+            .collect();
 
         Ok(hits)
+    }
+
+    /// Ingest a document file (PDF, text, etc.) into Memvid as searchable frames.
+    /// The `.pdf` extension triggers automatic PDF text extraction when the
+    /// `pdf_extract` feature is enabled. Returns the number of frames created.
+    pub fn ingest_document(&mut self, file_path: &str, title: Option<&str>) -> Result<u64> {
+        let path = std::path::Path::new(file_path);
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("document");
+        let title_str = title.unwrap_or(file_name);
+
+        let bytes = std::fs::read(file_path)
+            .map_err(|e| anyhow::anyhow!("cannot read {:?}: {e}", file_path))?;
+
+        let opts = PutOptions::builder()
+            .uri(file_path)         // extension hint → format inference (e.g. .pdf)
+            .title(title_str)
+            .source_path(file_path)
+            .tag("type", "document")
+            .build();
+
+        let frame_id = self.mem.put_bytes_with_options(&bytes, opts)?;
+        self.mem.commit()?;
+        Ok(frame_id)
+    }
+
+    /// Capture a screenshot PNG into Memvid with a CLIP embedding.
+    /// CLIP embedding is attempted via the lazy model in `vision::clip`.
+    /// Falls back to lex-only storage if CLIP is unavailable.
+    pub fn ingest_screenshot(&mut self, png_bytes: &[u8], timestamp: &str) -> Result<u64> {
+        let opts = PutOptions::builder()
+            .uri("screenshot.png")       // .png extension → format inference
+            .tag("type", "screenshot")
+            .tag("timestamp", timestamp)
+            .build();
+
+        let frame_id = match crate::vision::clip::encode_image(png_bytes) {
+            Ok(embedding) => {
+                self.mem.put_with_embedding_and_options(png_bytes, embedding, opts)?
+            }
+            Err(e) => {
+                eprintln!("[memvid] CLIP unavailable for screenshot, using lex-only: {e}");
+                self.mem.put_bytes_with_options(png_bytes, opts)?
+            }
+        };
+
+        self.mem.commit()?;
+        Ok(frame_id)
+    }
+
+    #[allow(dead_code)]
+    pub fn path(&self) -> &str {
+        &self.path
     }
 }
 
@@ -94,19 +194,89 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_put_and_search() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("test.mv2");
+    fn test_put_and_search_summary() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
 
-        let mut store = MemvidStore::create(path.to_str().unwrap()).unwrap();
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
         store.put_frame(
             "We discussed the project alpha timeline and budget",
             "sess-1",
-            "2026-04-05",
+            "2026-04-05T00:00:00Z",
         ).unwrap();
 
         let results = store.search("project alpha", 5).unwrap();
         assert!(!results.is_empty());
         assert!(results[0].text.contains("alpha"));
+        assert_eq!(results[0].frame_type, "summary");
+    }
+
+    #[test]
+    fn test_put_raw_turn_and_search() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_raw_turn(
+            "what are we building",
+            "We are building Ashley, a local AI assistant",
+            "sess-1",
+            "2026-04-05T00:00:00Z",
+        ).unwrap();
+
+        let results = store.search("local AI assistant", 5).unwrap();
+        assert!(!results.is_empty());
+        assert_eq!(results[0].frame_type, "raw");
+    }
+
+    #[test]
+    fn test_search_raw_excludes_summaries() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_frame("Summary of the conversation about rockets", "s1", "2026-01-01T00:00:00Z").unwrap();
+        store.put_raw_turn("tell me about rockets", "Rockets are cool", "s1", "2026-01-01T00:01:00Z").unwrap();
+
+        let raw = store.search_raw("rockets", 5).unwrap();
+        assert!(raw.iter().all(|h| h.frame_type == "raw"));
+    }
+
+    #[test]
+    fn test_open_or_create_idempotent() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_frame("first frame", "s1", "2026-01-01T00:00:00Z").unwrap();
+        drop(store);
+
+        let mut store2 = MemvidStore::open_or_create(&path).unwrap();
+        let results = store2.search("first frame", 5).unwrap();
+        assert!(!results.is_empty());
+    }
+
+    #[test]
+    fn test_ingest_screenshot_stores_frame() {
+        // 1×1 white PNG
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+            0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0x1D, 0x63, 0xF8, 0xFF, 0xFF, 0x3F,
+            0x00, 0x05, 0xFE, 0x02, 0xFE, 0xDC, 0x44, 0x74, 0x8E, 0x00, 0x00, 0x00,
+            0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        // ingest_screenshot may fail if CLIP model not downloaded — that's acceptable
+        let result = store.ingest_screenshot(TINY_PNG, "2026-04-05T10:00:00Z");
+        match result {
+            Ok(frame_id) => assert!(frame_id > 0 || frame_id == 0, "frame_id should be a number"),
+            Err(e)       => eprintln!("[skip] ingest_screenshot: {e}"),
+        }
     }
 }

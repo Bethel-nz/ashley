@@ -125,6 +125,19 @@ pub struct Response {
     pub error: Option<String>,
 }
 
+/// Unsolicited push frame sent from Rust → TypeScript without a corresponding request.
+/// Distinguished from `Response` by the `push: true` field.
+/// The TypeScript bridge routes frames with `push == true` to registered push handlers
+/// instead of the FIFO response queue.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PushEvent {
+    /// Always true — discriminator so TypeScript can tell this apart from a Response.
+    pub push: bool,
+    /// Event type (e.g. "research_ready", "wiki_compiled").
+    pub op: String,
+    pub data: serde_json::Value,
+}
+
 impl Response {
     pub fn ok(data: serde_json::Value) -> Self {
         Self { ok: true, data: Some(data), error: None }

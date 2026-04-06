@@ -1,14 +1,16 @@
 // ashley-core/src/memory/recall.rs
 use anyhow::Result;
 use aurora_db::Aurora;
-use crate::memory::{facts::fetch_all_facts, memvid::MemvidStore};
+use crate::memory::{facts::fetch_all_facts, memvid::MemvidStore, turns::fetch_recent};
 use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct EpisodicResult {
-    pub text: String,
+    pub text:       String,
     pub session_id: String,
-    pub timestamp: String,
+    pub timestamp:  String,
+    /// "raw" for verbatim turns, "summary" for consolidated episodes
+    pub frame_type: String,
 }
 
 #[derive(Serialize)]
@@ -18,12 +20,23 @@ pub struct FactResult {
 }
 
 #[derive(Serialize)]
-pub struct RecallResult {
-    pub episodes: Vec<EpisodicResult>,
-    pub facts: Vec<FactResult>,
+pub struct RecentTurn {
+    pub user_msg:   String,
+    pub ashley_msg: String,
+    pub created_at: String,
 }
 
-/// Parallel query: Memvid semantic search + Aurora structured facts.
+#[derive(Serialize)]
+pub struct RecallResult {
+    pub episodes:     Vec<EpisodicResult>,
+    pub facts:        Vec<FactResult>,
+    /// Last N raw turns — recency-bias context while episode backlog builds up
+    pub recent_turns: Vec<RecentTurn>,
+}
+
+const RECENT_TURNS_N: usize = 6;
+
+/// Parallel query: Memvid semantic search + Aurora structured facts + recent turns.
 pub async fn recall(
     db: &Aurora,
     memvid: Option<&mut MemvidStore>,
@@ -38,19 +51,31 @@ pub async fn recall(
                 text:       h.text,
                 session_id: h.session_id,
                 timestamp:  h.timestamp,
+                frame_type: h.frame_type,
             })
             .collect()
     } else {
         vec![]
     };
 
-    // Aurora facts (semantic memory)
+    // Aurora facts (long-term identity)
     let facts = fetch_all_facts(db).await?
         .into_iter()
         .map(|f| FactResult { key: f.key, value: f.value })
         .collect();
 
-    Ok(RecallResult { episodes, facts })
+    // Recent raw turns (recency bias — bridges the gap before episodes accumulate)
+    let recent_turns = fetch_recent(db, RECENT_TURNS_N).await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| RecentTurn {
+            user_msg:   t.user_msg,
+            ashley_msg: t.ashley_msg,
+            created_at: t.created_at,
+        })
+        .collect();
+
+    Ok(RecallResult { episodes, facts, recent_turns })
 }
 
 #[cfg(test)]

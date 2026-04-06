@@ -167,5 +167,5 @@ Rust (Aurora + Memvid + Summary Worker)
 
 - Swift overlay implementation
 - TTS/STT integration
-- Multi-user or cloud deployment
+- Multi-user or cloud deployment (Wayyyy out of scope)
 - Web UI

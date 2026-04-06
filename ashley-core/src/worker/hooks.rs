@@ -56,12 +56,26 @@ async fn check_no_response_reminder(db: &Aurora) -> Result<()> {
         .unwrap_or_else(|_| chrono::Utc::now());
 
     let age_minutes = (chrono::Utc::now() - last_created).num_minutes();
-
-    if age_minutes >= REMINDER_MINUTES {
-        let preview: String = last.ashley_msg.chars().take(80).collect();
-        let preview = if last.ashley_msg.len() > 80 { format!("{}…", preview) } else { preview };
-        send_notification("Ashley", &format!("Still here: \"{preview}\""));
+    if age_minutes < REMINDER_MINUTES {
+        return Ok(());
     }
+
+    // Deduplicate: only fire once per turn. Store the turn's created_at as the key.
+    // If we've already notified for this exact turn, skip.
+    let facts = crate::memory::facts::fetch_all_facts(db).await?;
+    let already_notified = facts.iter()
+        .any(|f| f.key == "_hook_last_nr_notified_at"
+            && f.value.as_str() == Some(last.created_at.as_str()));
+    if already_notified {
+        return Ok(());
+    }
+
+    let preview: String = last.ashley_msg.chars().take(80).collect();
+    let preview = if last.ashley_msg.len() > 80 { format!("{}…", preview) } else { preview };
+    send_notification("Ashley", &format!("Still here: \"{preview}\""));
+
+    // Mark this turn notified — prevents re-firing on every subsequent hook cycle
+    upsert_fact(db, "_hook_last_nr_notified_at", &serde_json::json!(last.created_at)).await?;
 
     Ok(())
 }

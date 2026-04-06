@@ -1,0 +1,210 @@
+// ashley-agent/src/tools/wiki.ts
+//
+// Filesystem tools for Ashley's personal knowledge base.
+//
+// Directory layout (inside $ASHLEY_DATA_DIR/wiki/):
+//   wiki/
+//     INDEX.md                      ← master topic list, compiler-maintained
+//     {topic-slug}/
+//       scout-{n}-{timestamp}.md   ← raw scout findings (written by research_task)
+//       index.md                   ← compiled summary (written by compiler pass)
+//       {concept}.md               ← concept articles (written by compiler pass)
+//   outputs/
+//     {topic-slug}/
+//       {query-slug}-{timestamp}.md ← Ashley's answers saved for reuse
+//
+// Rules:
+//   - Scouts write only to wiki/{topic}/scout-*.md
+//   - The compiler owns wiki/{topic}/index.md and concept files
+//   - Ashley reads wiki/, writes outputs/
+//   - Memvid ingests wiki/ periodically for semantic search (future)
+
+import fs from "node:fs";
+import path from "node:path";
+import type { ToolRegistry } from "./registry";
+
+const DATA_DIR =
+	process.env.ASHLEY_DATA_DIR ?? `${process.env.HOME}/.ashley`;
+const WIKI_DIR = path.join(DATA_DIR, "wiki");
+const OUTPUTS_DIR = path.join(DATA_DIR, "outputs");
+
+/** Called at startup — create dirs if missing. */
+export function ensureWikiDirs(): void {
+	fs.mkdirSync(WIKI_DIR, { recursive: true });
+	fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+}
+
+/** Sanitise a topic name into a safe directory slug. */
+export function topicSlug(topic: string): string {
+	return topic
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-|-$/g, "")
+		.slice(0, 80);
+}
+
+/** ISO timestamp safe for filenames. */
+function fileTs(): string {
+	return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+}
+
+// ── Scout write (called internally by research_task) ─────────────────────────
+
+/**
+ * Write a scout's raw findings to wiki/{slug}/scout-{n}-{ts}.md.
+ * Returns the file path written.
+ */
+export function writeScoutFindings(
+	slug: string,
+	scoutIndex: number,
+	content: string,
+): string {
+	const dir = path.join(WIKI_DIR, slug);
+	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(dir, `scout-${scoutIndex}-${fileTs()}.md`);
+	fs.writeFileSync(file, content, "utf8");
+	return file;
+}
+
+// ── Tool implementations ──────────────────────────────────────────────────────
+
+export function registerWikiTools(registry: ToolRegistry): void {
+	// ── list_wiki ──────────────────────────────────────────────────────────────
+	registry.register({
+		name: "list_wiki",
+		description:
+			"List all topics Ashley has already researched. Always check this before spawning new research — the topic may already be cached and fresh (< 24h). Returns topic slugs, last-updated timestamps, and whether an index.md exists.",
+		input_schema: {
+			type: "object",
+			properties: {},
+			required: [],
+		},
+		requiresApproval: false,
+		execute: async () => {
+			if (!fs.existsSync(WIKI_DIR)) return { topics: [] };
+
+			const entries = fs.readdirSync(WIKI_DIR, { withFileTypes: true });
+			const topics = entries
+				.filter((e) => e.isDirectory())
+				.map((e) => {
+					const dir = path.join(WIKI_DIR, e.name);
+					const files = fs.readdirSync(dir);
+					const indexExists = files.includes("index.md");
+					const latest = files
+						.map((f) => fs.statSync(path.join(dir, f)).mtimeMs)
+						.reduce((a, b) => Math.max(a, b), 0);
+					const ageHours = (Date.now() - latest) / 3_600_000;
+					return {
+						slug: e.name,
+						index_compiled: indexExists,
+						age_hours: Math.round(ageHours * 10) / 10,
+						fresh: ageHours < 24,
+						files: files.length,
+					};
+				});
+
+			return { topics };
+		},
+	});
+
+	// ── read_wiki ──────────────────────────────────────────────────────────────
+	registry.register({
+		name: "read_wiki",
+		description:
+			"Read compiled wiki content for a topic. If index.md exists, returns it first (compiled summary). Then appends all scout-*.md raw findings. Use after research_task completes, or to ground an answer in prior research.",
+		input_schema: {
+			type: "object",
+			properties: {
+				topic_slug: {
+					type: "string",
+					description: "The topic slug from list_wiki (e.g. 'm3-gpu-benchmarks')",
+				},
+				include_raw: {
+					type: "boolean",
+					description:
+						"Include raw scout files in addition to compiled index. Default false — only return index.md if available.",
+				},
+			},
+			required: ["topic_slug"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const slug = input.topic_slug as string;
+			const includeRaw = (input.include_raw as boolean) ?? false;
+			const dir = path.join(WIKI_DIR, slug);
+
+			if (!fs.existsSync(dir)) {
+				return { found: false, content: null };
+			}
+
+			const files = fs.readdirSync(dir).sort();
+			const parts: string[] = [];
+
+			// Always include index.md first (compiled summary)
+			const indexPath = path.join(dir, "index.md");
+			if (fs.existsSync(indexPath)) {
+				parts.push(`# Wiki: ${slug}\n\n${fs.readFileSync(indexPath, "utf8")}`);
+			}
+
+			// Include concept articles (non-scout, non-index markdown)
+			const conceptFiles = files.filter(
+				(f) => f.endsWith(".md") && f !== "index.md" && !f.startsWith("scout-"),
+			);
+			for (const f of conceptFiles) {
+				parts.push(`---\n## ${f.replace(".md", "")}\n\n${fs.readFileSync(path.join(dir, f), "utf8")}`);
+			}
+
+			// Raw scout files (optional)
+			if (includeRaw || parts.length === 0) {
+				const scoutFiles = files.filter((f) => f.startsWith("scout-"));
+				for (const f of scoutFiles) {
+					parts.push(`---\n## ${f}\n\n${fs.readFileSync(path.join(dir, f), "utf8")}`);
+				}
+			}
+
+			if (parts.length === 0) {
+				return { found: true, content: "(no content yet — scouts may still be running)" };
+			}
+
+			return { found: true, content: parts.join("\n\n") };
+		},
+	});
+
+	// ── write_output ───────────────────────────────────────────────────────────
+	registry.register({
+		name: "write_output",
+		description:
+			"Save a detailed answer or report to the knowledge base outputs directory. Use for complex answers that took significant research — saves them for reuse and later Memvid ingestion.",
+		input_schema: {
+			type: "object",
+			properties: {
+				topic_slug: {
+					type: "string",
+					description: "Topic this output belongs to",
+				},
+				query_slug: {
+					type: "string",
+					description: "Short identifier for the question answered (e.g. 'best-gpu-for-ml')",
+				},
+				content: {
+					type: "string",
+					description: "The full answer/report in markdown",
+				},
+			},
+			required: ["topic_slug", "query_slug", "content"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const topicSlug = input.topic_slug as string;
+			const querySlug = input.query_slug as string;
+			const content = input.content as string;
+
+			const dir = path.join(OUTPUTS_DIR, topicSlug);
+			fs.mkdirSync(dir, { recursive: true });
+			const file = path.join(dir, `${querySlug}-${fileTs()}.md`);
+			fs.writeFileSync(file, content, "utf8");
+
+			return { saved: true, path: file };
+		},
+	});
+}

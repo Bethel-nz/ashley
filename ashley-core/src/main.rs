@@ -132,6 +132,7 @@ async fn main() -> Result<()> {
         db,
         memvid,
         watch_active: crate::vision::watcher::make_watch_flag(),
+        conn_tx: tokio::sync::Mutex::new(None),
     });
     ipc::start_server(&socket_path, state).await?;
 

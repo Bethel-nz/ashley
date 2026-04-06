@@ -11,6 +11,7 @@ pub struct Turn {
     pub user_msg: String,
     pub ashley_msg: String,
     pub tools_used: Vec<String>,
+    pub created_at: String,
 }
 
 use super::aql_escape;
@@ -23,8 +24,8 @@ pub async fn append_turn(
     tools_used: &[String],
 ) -> Result<()> {
     let tools_json = serde_json::to_string(tools_used)?;
-    
-    // Using AQL mutation for insert
+    let created_at = chrono::Utc::now().to_rfc3339();
+
     let aql = format!(r#"
         mutation {{
             insertInto(collection: "conversation_turns", data: {{
@@ -32,14 +33,16 @@ pub async fn append_turn(
                 user_msg:   "{}",
                 ashley_msg: "{}",
                 tools_used: "{}",
-                summarized: false
+                summarized: false,
+                created_at: "{}"
             }}) {{ id }}
         }}
-    "#, 
+    "#,
         aql_escape(session_id),
         aql_escape(user_msg),
         aql_escape(ashley_msg),
-        aql_escape(&tools_json)
+        aql_escape(&tools_json),
+        aql_escape(&created_at),
     );
 
     let result = db.execute(aql).await?;
@@ -75,18 +78,94 @@ pub async fn fetch_unsummarized(db: &Aurora) -> Result<Vec<Turn>> {
         let turns = q.documents.into_iter().map(|doc| {
             let tools_json = doc.data.get("tools_used").and_then(|v| v.as_str()).unwrap_or("[]");
             let tools: Vec<String> = serde_json::from_str(tools_json).unwrap_or_default();
-
             Turn {
                 id:         doc._sid.clone(),
                 session_id: doc.data.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                 user_msg:   doc.data.get("user_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                 ashley_msg: doc.data.get("ashley_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
                 tools_used: tools,
+                created_at: doc.data.get("created_at").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             }
         }).collect();
         Ok(turns)
     } else {
         Err(anyhow::anyhow!("Expected query result, got {:?}", result))
+    }
+}
+
+/// Returns the last `n` turns ordered oldest-first.
+/// Used for recency-bias context injection.
+pub async fn fetch_recent(db: &Aurora, n: usize) -> Result<Vec<Turn>> {
+    let aql = format!(r#"
+        query {{
+            conversation_turns(
+                orderBy: {{ field: "created_at", direction: DESC }},
+                limit: {}
+            ) {{
+                _sid session_id user_msg ashley_msg tools_used created_at
+            }}
+        }}
+    "#, n);
+
+    let result = db.execute(aql).await?;
+    if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
+        // Results come back newest-first; reverse to oldest-first for prompt injection
+        let mut turns: Vec<Turn> = q.documents.into_iter().map(|doc| {
+            let tools_json = doc.data.get("tools_used").and_then(|v| v.as_str()).unwrap_or("[]");
+            let tools: Vec<String> = serde_json::from_str(tools_json).unwrap_or_default();
+            Turn {
+                id:         doc._sid.clone(),
+                session_id: doc.data.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                user_msg:   doc.data.get("user_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                ashley_msg: doc.data.get("ashley_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                tools_used: tools,
+                created_at: doc.data.get("created_at").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            }
+        }).collect();
+        turns.reverse();
+        Ok(turns)
+    } else {
+        Err(anyhow::anyhow!("Expected query result"))
+    }
+}
+
+/// Full-text search over conversation history.
+/// Matches against user_msg and ashley_msg, newest-first.
+pub async fn search_turns(db: &Aurora, query: &str, limit: usize) -> Result<Vec<Turn>> {
+    let aql = format!(r#"
+        query {{
+            conversation_turns(
+                where: {{
+                    or: [
+                        {{ user_msg:   {{ contains: "{}" }} }},
+                        {{ ashley_msg: {{ contains: "{}" }} }}
+                    ]
+                }},
+                orderBy: {{ field: "created_at", direction: DESC }},
+                limit: {}
+            ) {{
+                _sid session_id user_msg ashley_msg tools_used created_at
+            }}
+        }}
+    "#, aql_escape(query), aql_escape(query), limit);
+
+    let result = db.execute(aql).await?;
+    if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
+        let turns = q.documents.into_iter().map(|doc| {
+            let tools_json = doc.data.get("tools_used").and_then(|v| v.as_str()).unwrap_or("[]");
+            let tools: Vec<String> = serde_json::from_str(tools_json).unwrap_or_default();
+            Turn {
+                id:         doc._sid.clone(),
+                session_id: doc.data.get("session_id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                user_msg:   doc.data.get("user_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                ashley_msg: doc.data.get("ashley_msg").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                tools_used: tools,
+                created_at: doc.data.get("created_at").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+            }
+        }).collect();
+        Ok(turns)
+    } else {
+        Err(anyhow::anyhow!("Expected query result"))
     }
 }
 

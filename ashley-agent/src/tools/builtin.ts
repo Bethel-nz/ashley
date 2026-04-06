@@ -2,12 +2,14 @@ import type { AshleyBridge } from "../bridge";
 import type { PlanExecutor } from "../executor";
 import { callLLM } from "../llm";
 import type { ToolRegistry } from "./registry";
+import { registerWikiTools } from "./wiki";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
 	bridge: AshleyBridge,
 	executor: PlanExecutor,
 ): void {
+	registerWikiTools(registry);
 	registry.register({
 		name: "get_date_time",
 		description:

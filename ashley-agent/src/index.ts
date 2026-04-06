@@ -6,6 +6,7 @@ import { callLLM } from "./llm";
 import { AgentLoop } from "./loop";
 import { registerBuiltins } from "./tools/builtin";
 import { ToolRegistry } from "./tools/registry";
+import { ensureWikiDirs } from "./tools/wiki";
 
 async function main() {
 	const socketPath = process.env.ASHLEY_SOCKET_PATH || "/tmp/ashley.sock";
@@ -42,6 +43,7 @@ async function main() {
 	});
 
 	// 5. Build registry
+	ensureWikiDirs();
 	const registry = new ToolRegistry();
 	const executor = new PlanExecutor(bridge, registry);
 	registerBuiltins(registry, bridge, executor);

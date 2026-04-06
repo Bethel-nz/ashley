@@ -7,6 +7,15 @@ export interface BridgeResponse<T = unknown> {
 	error?: string;
 }
 
+/** Unsolicited push frame from Rust. Discriminated by `push: true`. */
+export interface PushEvent {
+	push: true;
+	op: string;
+	data: unknown;
+}
+
+type PushHandler = (event: PushEvent) => void;
+
 type PendingEntry = {
 	resolve: (v: BridgeResponse<any>) => void;
 	reject: (e: Error) => void;
@@ -18,6 +27,7 @@ export class AshleyBridge {
 	private readBuf = Buffer.alloc(0);
 	// FIFO queue — requests are always sequential in a REPL, no need for _seq routing
 	private queue: PendingEntry[] = [];
+	private pushHandlers: PushHandler[] = [];
 
 	constructor(private readonly socketPath: string) {}
 
@@ -42,6 +52,11 @@ export class AshleyBridge {
 	disconnect(): void {
 		this.socket?.end();
 		this.socket = null;
+	}
+
+	/** Register a handler for unsolicited push events from Rust. */
+	onPush(handler: PushHandler): void {
+		this.pushHandlers.push(handler);
 	}
 
 	async send<T = unknown>(request: object): Promise<BridgeResponse<T>> {
@@ -73,6 +88,22 @@ export class AshleyBridge {
 			const payload = this.readBuf.slice(4, 4 + len);
 			this.readBuf = this.readBuf.slice(4 + len);
 
+			let msg: unknown;
+			try {
+				msg = decode(payload);
+			} catch (e) {
+				console.error("bridge: failed to decode frame:", e);
+				continue;
+			}
+
+			// Push event — discriminated by { push: true }
+			if (typeof msg === "object" && msg !== null && (msg as any).push === true) {
+				const event = msg as PushEvent;
+				for (const handler of this.pushHandlers) handler(event);
+				continue;
+			}
+
+			// Regular response — FIFO queue
 			const pending = this.queue.shift();
 			if (!pending) {
 				console.error("bridge: received response with no pending request");
@@ -80,13 +111,7 @@ export class AshleyBridge {
 			}
 
 			clearTimeout(pending.timer);
-
-			try {
-				const resp = decode(payload) as BridgeResponse<unknown>;
-				pending.resolve(resp);
-			} catch (e) {
-				pending.reject(new Error(`bridge: failed to decode response: ${e}`));
-			}
+			pending.resolve(msg as BridgeResponse<unknown>);
 		}
 	}
 }
