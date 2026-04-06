@@ -1,16 +1,17 @@
 // ashley-agent/src/loop.ts
 import type { AshleyBridge } from "./bridge";
+import { getGuardrails } from "./guardrails";
 import type { LLMResponse } from "./llm";
 import {
 	buildMemoryBlock,
 	buildSystemPrompt,
 	loadSystemPrompt,
 } from "./prompt";
+import { ReflectiveModule } from "./reflective";
 import type { ApprovalFn, ToolRegistry } from "./tools/registry";
 
 const WINDOW_SIZE = 5; // last N turns kept in short-term window
 const MEMORY_BUDGET = 2000; // tokens allocated to memory block
-const MAX_TOOL_ITERATIONS = 12; // ReAct cycle hard cap — prevents runaway tool chains
 
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 
@@ -48,8 +49,13 @@ interface AgentLoopOptions {
 export class AgentLoop {
 	private window: Message[] = [];
 	private basePrompt: string = "";
+	private reflective: ReflectiveModule;
 
-	constructor(private opts: AgentLoopOptions) {}
+	constructor(private opts: AgentLoopOptions) {
+		this.reflective = new ReflectiveModule(opts.bridge, (sys, msgs, tools) =>
+			opts.callLLM(sys, msgs, tools),
+		);
+	}
 
 	async init() {
 		this.basePrompt = await loadSystemPrompt();
@@ -59,6 +65,10 @@ export class AgentLoop {
 	async turn(userMessage: string): Promise<string> {
 		const { bridge, registry, sessionId, callLLM, approve, onToken } =
 			this.opts;
+		const g = getGuardrails();
+
+		// Reset reflective divergence counter for this turn
+		this.reflective.newTurn();
 
 		// 1. WAKE — recall context
 		const recallResp = await bridge.send<{ facts: any[]; episodes: any[] }>({
@@ -100,7 +110,7 @@ export class AgentLoop {
 		let iterations = 0;
 
 		while (llmResp.toolCalls.length > 0) {
-			if (++iterations > MAX_TOOL_ITERATIONS) {
+			if (++iterations > g.maxReactTurns) {
 				dbg("max_iterations_reached", { iterations });
 				break;
 			}
@@ -161,14 +171,30 @@ export class AgentLoop {
 			llmResp = await callLLM(systemPrompt, messages, tools, onToken);
 		}
 
-		// 5. RESPOND — update window
+		// 5. REFLECT — check final response for fact contradictions before sending
+		if (g.reflectiveEnabled && llmResp.text) {
+			const check = await this.reflective.check(llmResp.text);
+			if (!check.ok && !check.divergenceCapped && check.correctionHint) {
+				dbg("reflective:correction", check);
+				// Inject correction hint and regenerate once
+				messages.push({ role: "assistant", content: llmResp.text });
+				messages.push({
+					role: "user",
+					content: `[Internal correction note — do not mention this to the user]: ${check.correctionHint}. Please revise your response.`,
+				});
+				const revised = await callLLM(systemPrompt, messages, [], onToken);
+				if (revised.text) llmResp = revised;
+			}
+		}
+
+		// 6. RESPOND — update window
 		this.window.push({ role: "user", content: userMessage });
 		this.window.push({ role: "assistant", content: llmResp.text });
 		if (this.window.length > WINDOW_SIZE * 2) {
 			this.window = this.window.slice(-WINDOW_SIZE * 2);
 		}
 
-		// 6. COMMIT — persist raw turn
+		// 7. COMMIT — persist raw turn
 		await bridge.send({
 			op: "append_turn",
 			session_id: sessionId,

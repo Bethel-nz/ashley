@@ -36,7 +36,7 @@ describe("AgentLoop", () => {
 
 		const result = await loop.turn("hi ashley");
 		expect(result).toBe("Hello there!");
-		expect((bridge.send as any).mock.calls.length).toBe(2); // recall + append
+		expect((bridge.send as any).mock.calls.length).toBe(3); // recall (wake) + recall (reflective) + append_turn
 	});
 
 	it("dispatches multiple tool calls concurrently", async () => {
