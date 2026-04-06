@@ -1,4 +1,4 @@
-import net from "node:net";
+import type { Socket } from "bun";
 import { decode, encode } from "@msgpack/msgpack";
 
 export interface BridgeResponse<T = unknown> {
@@ -14,7 +14,7 @@ type PendingEntry = {
 };
 
 export class AshleyBridge {
-	private socket: net.Socket | null = null;
+	private socket: Socket<unknown> | null = null;
 	private readBuf = Buffer.alloc(0);
 	// FIFO queue — requests are always sequential in a REPL, no need for _seq routing
 	private queue: PendingEntry[] = [];
@@ -22,22 +22,25 @@ export class AshleyBridge {
 	constructor(private readonly socketPath: string) {}
 
 	async connect(): Promise<void> {
-		return new Promise((resolve, reject) => {
-			this.socket = net.createConnection(this.socketPath);
-			this.socket.once("connect", resolve);
-			this.socket.once("error", reject);
-			this.socket.on("data", (chunk) =>
-				this.onData(
-					Buffer.isBuffer(chunk)
-						? chunk
-						: Buffer.from(chunk as unknown as string),
-				),
-			);
+		const self = this;
+		this.socket = await Bun.connect({
+			unix: this.socketPath,
+			socket: {
+				data(_socket, chunk: Buffer) {
+					self.onData(chunk);
+				},
+				error(_socket, err) {
+					console.error("bridge socket error:", err);
+				},
+				close(_socket) {
+					self.socket = null;
+				},
+			},
 		});
 	}
 
 	disconnect(): void {
-		this.socket?.destroy();
+		this.socket?.end();
 		this.socket = null;
 	}
 
