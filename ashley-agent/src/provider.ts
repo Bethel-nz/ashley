@@ -193,7 +193,7 @@ export async function callLocalModel(
     apiKey:  process.env.LOCAL_MODEL_API_KEY ?? "ollama",
     baseURL: process.env.LOCAL_MODEL_URL ?? "http://localhost:11434/v1",
   });
-  const model = process.env.LOCAL_MODEL_NAME ?? "gemma4b";
+  const model = process.env.LOCAL_MODEL_NAME ?? "gemma4:e4b";
 
   const resp = await client.chat.completions.create({
     model,

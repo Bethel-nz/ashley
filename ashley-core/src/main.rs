@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
 
     // Background model config (local Ollama/Gemma) — used by summarizer
     let api_key  = std::env::var("LOCAL_MODEL_API_KEY").unwrap_or_else(|_| "ollama".into());
-    let model    = std::env::var("LOCAL_MODEL_NAME").unwrap_or_else(|_| "gemma4b".into());
+    let model    = std::env::var("LOCAL_MODEL_NAME").unwrap_or_else(|_| "gemma4:e4b".into());
     let base_url = std::env::var("LOCAL_MODEL_URL")
         .unwrap_or_else(|_| "http://localhost:11434/v1".into());
 
