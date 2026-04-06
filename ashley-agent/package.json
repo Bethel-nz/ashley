@@ -9,6 +9,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.82.0",
     "@msgpack/msgpack": "^3.0.0",
+    "groq-sdk": "^1.1.2",
     "openai": "^6.33.0"
   },
   "devDependencies": {

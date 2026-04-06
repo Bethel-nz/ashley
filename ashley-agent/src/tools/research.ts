@@ -1,28 +1,53 @@
 // ashley-agent/src/tools/research.ts
 //
-// Sub-agent research system using groq/compound.
+// Sub-agent research system using groq/compound with browser automation.
 //
-// groq/compound has built-in web search, visit website, and browser automation —
-// no Brave API key, no custom tool definitions, no ReAct loop needed.
-// Each scout is a single completion call; compound handles all searching internally.
+// groq/compound + compound_custom enables up to 10 parallel browser sessions
+// per scout call — no Brave API, no custom tool loop, no BrowserBase account.
+// Each scout is a single completion; Groq handles all searching internally.
 //
 // Fan-out: research_task spawns N scouts via Promise.all, each focused on a
-// different angle (Reddit, docs, HN, etc.). compound picks the right built-in
-// tool per angle automatically.
+// different angle. compound picks sources and browser sessions automatically.
+//
+// Response anatomy:
+//   message.content        — final synthesised answer
+//   message.reasoning      — compound's internal search/browse trace
+//   message.executed_tools — per-session browser automation details
 
-import OpenAI from "openai";
+import Groq from "groq-sdk";
 import { topicSlug, writeScoutFindings } from "./wiki";
 import type { ToolRegistry } from "./registry";
 
 const SCOUT_MODEL = "groq/compound";
 
+// ── Groq client ───────────────────────────────────────────────────────────────
+
+function makeGroqClient(): Groq {
+	return new Groq({
+		apiKey: process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY,
+		// Groq-Model-Version: latest is required for browser_automation support
+		// (compound versions before 2025-07-23 don't have it)
+		defaultHeaders: { "Groq-Model-Version": "latest" },
+	});
+}
+
+// ── Scout result type ─────────────────────────────────────────────────────────
+
+interface ScoutResult {
+	angle: string;
+	content: string;
+	reasoning?: string;
+	sources_visited: number;
+}
+
 // ── Single scout runner ───────────────────────────────────────────────────────
 
-async function runScout(topic: string, angle: string, question: string): Promise<string> {
-	const client = new OpenAI({
-		apiKey: process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY,
-		baseURL: process.env.PROVIDER_BASE_URL ?? "https://api.groq.com/openai/v1",
-	});
+async function runScout(
+	topic: string,
+	angle: string,
+	question: string,
+): Promise<ScoutResult> {
+	const client = makeGroqClient();
 
 	const resp = await client.chat.completions.create({
 		model: SCOUT_MODEL,
@@ -30,21 +55,39 @@ async function runScout(topic: string, angle: string, question: string): Promise
 			{
 				role: "system",
 				content:
-					`You are a research scout. Search the web focusing on: ${angle}.\n` +
+					`You are a research scout. Focus your search on: ${angle}.\n` +
 					`Topic: ${topic}\n` +
 					`Question: ${question}\n\n` +
-					"Compile your findings as clean markdown. Cite sources with URLs. Be thorough but concise.",
+					"Use web search and browser automation to find accurate, up-to-date information. " +
+					"Compile findings as clean markdown. Cite sources with URLs. Be thorough but concise.",
 			},
 			{
 				role: "user",
-				content: `Research "${topic}" — ${angle}. Answer: ${question}`,
+				content: `Research "${topic}" — specifically from ${angle}. Answer: ${question}`,
 			},
 		],
-		stream: false,
+		// Enable both tools — browser_automation requires web_search to also be enabled
+		// @ts-expect-error — compound_custom is Groq-specific, not in base OpenAI types
+		compound_custom: {
+			tools: {
+				enabled_tools: ["browser_automation", "web_search"],
+			},
+		},
 		max_tokens: 4096,
-	});
+		stream: false,
+	} as any);
 
-	return resp.choices[0]?.message?.content ?? "(scout returned no content)";
+	const msg = resp.choices[0]?.message as any;
+	const sourcesVisited = (msg?.executed_tools ?? []).filter(
+		(t: any) => t.type === "browser_automation",
+	).length;
+
+	return {
+		angle,
+		content: msg?.content ?? "(scout returned no content)",
+		reasoning: msg?.reasoning ?? undefined,
+		sources_visited: sourcesVisited,
+	};
 }
 
 // ── Default angles distributed across N scouts ────────────────────────────────
@@ -52,12 +95,36 @@ async function runScout(topic: string, angle: string, question: string): Promise
 function defaultAngles(n: number): string[] {
 	const pool = [
 		"Reddit discussions and community experiences",
-		"official documentation and vendor pages",
+		"GitHub repos, issues, and technical documentation",
 		"Hacker News threads and expert commentary",
-		"GitHub repos, issues, and technical write-ups",
+		"official documentation and vendor pages",
 		"blog posts and recent news",
 	];
 	return pool.slice(0, n);
+}
+
+// ── Markdown serialiser for scout findings ────────────────────────────────────
+
+function scoutToMarkdown(
+	i: number,
+	topic: string,
+	question: string,
+	result: ScoutResult,
+): string {
+	const lines = [
+		`# Scout ${i}: ${result.angle}`,
+		`**Topic:** ${topic}`,
+		`**Question:** ${question}`,
+		`**Browser sessions:** ${result.sources_visited}`,
+		"",
+		"---",
+		"",
+		result.content,
+	];
+	if (result.reasoning) {
+		lines.push("", "---", "### Compound reasoning trace", "", result.reasoning);
+	}
+	return lines.join("\n");
 }
 
 // ── Tool registration ─────────────────────────────────────────────────────────
@@ -66,10 +133,11 @@ export function registerResearchTools(registry: ToolRegistry): void {
 	registry.register({
 		name: "research_task",
 		description:
-			"Research a topic using parallel Scout agents (groq/compound with built-in web search). " +
+			"Research a topic using parallel Scout agents (groq/compound with built-in " +
+			"web search + browser automation — up to 10 browsers per scout). " +
 			"Always call list_wiki first — skip if topic is fresh (< 24h). " +
-			"depth='quick': 2 scouts, ~20s. depth='deep': 4 scouts, ~40s. " +
-			"Returns merged findings; scout files also written to wiki/{slug}/.",
+			"depth='quick': 2 scouts. depth='deep': 4 scouts. " +
+			"Findings written to wiki/{slug}/ and returned merged.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -84,7 +152,7 @@ export function registerResearchTools(registry: ToolRegistry): void {
 				depth: {
 					type: "string",
 					enum: ["quick", "deep"],
-					description: "quick = 2 scouts, deep = 4 scouts",
+					description: "quick = 2 scouts (~20s), deep = 4 scouts (~40s)",
 				},
 			},
 			required: ["topic", "question", "depth"],
@@ -98,32 +166,29 @@ export function registerResearchTools(registry: ToolRegistry): void {
 			const slug = topicSlug(topic);
 			const angles = defaultAngles(n);
 
-			// All scouts run in parallel — compound handles web search internally
-			const findings = await Promise.all(
-				angles.map((angle, i) =>
-					runScout(topic, angle, question).then((md) => ({ i: i + 1, angle, md })),
-				),
+			// All scouts run in parallel — each gets its own browser sessions
+			const results = await Promise.all(
+				angles.map((angle) => runScout(topic, angle, question)),
 			);
 
 			// Persist each scout's findings to wiki/{slug}/scout-{n}-{ts}.md
-			for (const { i, angle, md } of findings) {
-				const header =
-					`# Scout ${i}: ${angle}\n` +
-					`**Topic:** ${topic}\n` +
-					`**Question:** ${question}\n\n---\n\n`;
-				writeScoutFindings(slug, i, header + md);
+			for (const [i, result] of results.entries()) {
+				writeScoutFindings(slug, i + 1, scoutToMarkdown(i + 1, topic, question, result));
 			}
 
 			// Merge for Ashley's immediate use
-			const merged = findings
-				.map(({ i, angle, md }) => `## Scout ${i} — ${angle}\n\n${md}`)
+			const merged = results
+				.map((r, i) => `## Scout ${i + 1} — ${r.angle}\n\n${r.content}`)
 				.join("\n\n---\n\n");
+
+			const totalSessions = results.reduce((s, r) => s + r.sources_visited, 0);
 
 			return {
 				topic,
 				slug,
 				wiki_path: `wiki/${slug}/`,
 				scout_count: n,
+				browser_sessions_total: totalSessions,
 				findings: merged,
 			};
 		},
