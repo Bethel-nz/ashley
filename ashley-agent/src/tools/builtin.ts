@@ -330,6 +330,52 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "query_memory_by_date",
+		description:
+			"Search memory for conversations from a specific date or relative time window. " +
+			"Use when the user references past conversations by time: 'last Friday', 'last week', " +
+			"'yesterday', '3 days ago', or an exact date like '2026-04-01'. " +
+			"Returns verbatim conversation turns from that time window.",
+		input_schema: {
+			type: "object",
+			properties: {
+				date_expression: {
+					type: "string",
+					description:
+						"Relative or absolute date: 'today', 'yesterday', 'last friday', 'last week', " +
+						"'last month', 'N days ago', or 'YYYY-MM-DD'",
+				},
+				query: {
+					type: "string",
+					description: "Optional keyword to narrow results within the time window",
+				},
+				top_k: {
+					type: "number",
+					description: "Number of results to return (1-10, default 5)",
+				},
+			},
+			required: ["date_expression"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const { date_expression, query = "", top_k = 5 } = input as {
+				date_expression: string;
+				query?: string;
+				top_k?: number;
+			};
+			const range = resolveRelativeDate(date_expression);
+			const resp  = await bridge.send<{ episodes: any[] }>({
+				op:        "recall_by_date",
+				query,
+				start_iso: range.start_iso,
+				end_iso:   range.end_iso,
+				top_k,
+			});
+			return resp.data ?? { episodes: [] };
+		},
+	});
+
+	registry.register({
 		name: "get_active_app",
 		description:
 			"Returns the name of the app the user is currently focused on. Lightweight — no screen capture. Use for passive context: understanding what the user is working on without capturing their screen.",
