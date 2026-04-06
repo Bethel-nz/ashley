@@ -5,6 +5,7 @@ import { resolveRelativeDate } from "../date-resolver";
 import type { ToolRegistry } from "./registry";
 import { registerWikiTools } from "./wiki";
 import { registerResearchTools } from "./research";
+import { callBrowserTask } from "./browser";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
@@ -460,6 +461,39 @@ export function registerBuiltins(
 				top_k,
 			});
 			return resp.ok ? resp.data : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "browser_task",
+		description:
+			"Autonomously browse the web to complete a task using real browser sessions. " +
+			"Can navigate URLs, click buttons, fill forms, and extract live page data. " +
+			"Use for: 'check my GitHub notifications', 'look up the price of X on Y site', " +
+			"'book a restaurant on OpenTable', 'fill in this online form'. " +
+			"Unlike research_task (broad multi-source research), browser_task interacts with " +
+			"specific pages and can take real actions. " +
+			"Requires BROWSER_USE_API_KEY to be set. Requires user approval before running.",
+		input_schema: {
+			type: "object",
+			properties: {
+				task: {
+					type: "string",
+					description:
+						"Plain English description of what to do — e.g. 'Check GitHub notifications' " +
+						"or 'Find the current NVDA stock price on Yahoo Finance'",
+				},
+			},
+			required: ["task"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			try {
+				const result = await callBrowserTask(input.task as string);
+				return { result: result.text, model: result.model };
+			} catch (err: any) {
+				return { error: err?.message ?? String(err) };
+			}
 		},
 	});
 
