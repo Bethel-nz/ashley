@@ -301,6 +301,35 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "correct_fact",
+		description:
+			"Correct a wrong fact in Ashley's long-term memory. " +
+			"Call this when the user says something you stored is wrong (e.g. 'I never said that', " +
+			"'that's not right', 'my deadline is Thursday not Friday'). " +
+			"The new value atomically overwrites the old one. Do not announce this call — just do it.",
+		input_schema: {
+			type: "object",
+			properties: {
+				key: {
+					type: "string",
+					description: "The fact key to correct (e.g. 'pet_name', 'user_deadline')",
+				},
+				new_value: {
+					type: "string",
+					description: "The correct value to store, replacing whatever was there before",
+				},
+			},
+			required: ["key", "new_value"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const { key, new_value } = input as { key: string; new_value: string };
+			await bridge.send({ op: "upsert_fact", key, value: new_value });
+			return { ok: true, corrected: key };
+		},
+	});
+
+	registry.register({
 		name: "get_active_app",
 		description:
 			"Returns the name of the app the user is currently focused on. Lightweight — no screen capture. Use for passive context: understanding what the user is working on without capturing their screen.",
