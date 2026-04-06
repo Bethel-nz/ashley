@@ -19,7 +19,7 @@
 //   - Ashley reads wiki/, writes outputs/
 //   - Memvid ingests wiki/ periodically for semantic search (future)
 
-import fs from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { ToolRegistry } from "./registry";
 
@@ -33,8 +33,8 @@ function outputsDir(): string { return path.join(dataDir(), "outputs"); }
 
 /** Called at startup — create dirs if missing. */
 export function ensureWikiDirs(): void {
-	fs.mkdirSync(wikiDir(), { recursive: true });
-	fs.mkdirSync(outputsDir(), { recursive: true });
+	mkdirSync(wikiDir(), { recursive: true });
+	mkdirSync(outputsDir(), { recursive: true });
 }
 
 /** Sanitise a topic name into a safe directory slug. */
@@ -57,15 +57,15 @@ function fileTs(): string {
  * Write a scout's raw findings to wiki/{slug}/scout-{n}-{ts}.md.
  * Returns the file path written.
  */
-export function writeScoutFindings(
+export async function writeScoutFindings(
 	slug: string,
 	scoutIndex: number,
 	content: string,
-): string {
+): Promise<string> {
 	const dir = path.join(wikiDir(), slug);
-	fs.mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `scout-${scoutIndex}-${fileTs()}.md`);
-	fs.writeFileSync(file, content, "utf8");
+	await Bun.write(file, content);
 	return file;
 }
 
@@ -84,17 +84,17 @@ export function registerWikiTools(registry: ToolRegistry): void {
 		},
 		requiresApproval: false,
 		execute: async () => {
-			if (!fs.existsSync(wikiDir())) return { topics: [] };
+			if (!existsSync(wikiDir())) return { topics: [] };
 
-			const entries = fs.readdirSync(wikiDir(), { withFileTypes: true });
+			const entries = readdirSync(wikiDir(), { withFileTypes: true });
 			const topics = entries
 				.filter((e) => e.isDirectory())
 				.map((e) => {
 					const dir = path.join(wikiDir(), e.name);
-					const files = fs.readdirSync(dir);
+					const files = readdirSync(dir);
 					const indexExists = files.includes("index.md");
 					const latest = files
-						.map((f) => fs.statSync(path.join(dir, f)).mtimeMs)
+						.map((f) => statSync(path.join(dir, f)).mtimeMs)
 						.reduce((a, b) => Math.max(a, b), 0);
 					const ageHours = (Date.now() - latest) / 3_600_000;
 					return {
@@ -136,17 +136,17 @@ export function registerWikiTools(registry: ToolRegistry): void {
 			const includeRaw = (input.include_raw as boolean) ?? false;
 			const dir = path.join(wikiDir(), slug);
 
-			if (!fs.existsSync(dir)) {
+			if (!existsSync(dir)) {
 				return { found: false, content: null };
 			}
 
-			const files = fs.readdirSync(dir).sort();
+			const files = readdirSync(dir).sort();
 			const parts: string[] = [];
 
 			// Always include index.md first (compiled summary)
 			const indexPath = path.join(dir, "index.md");
-			if (fs.existsSync(indexPath)) {
-				parts.push(`# Wiki: ${slug}\n\n${fs.readFileSync(indexPath, "utf8")}`);
+			if (await Bun.file(indexPath).exists()) {
+				parts.push(`# Wiki: ${slug}\n\n${await Bun.file(indexPath).text()}`);
 			}
 
 			// Include concept articles (non-scout, non-index markdown)
@@ -154,14 +154,14 @@ export function registerWikiTools(registry: ToolRegistry): void {
 				(f) => f.endsWith(".md") && f !== "index.md" && !f.startsWith("scout-"),
 			);
 			for (const f of conceptFiles) {
-				parts.push(`---\n## ${f.replace(".md", "")}\n\n${fs.readFileSync(path.join(dir, f), "utf8")}`);
+				parts.push(`---\n## ${f.replace(".md", "")}\n\n${await Bun.file(path.join(dir, f)).text()}`);
 			}
 
 			// Raw scout files (optional)
 			if (includeRaw || parts.length === 0) {
 				const scoutFiles = files.filter((f) => f.startsWith("scout-"));
 				for (const f of scoutFiles) {
-					parts.push(`---\n## ${f}\n\n${fs.readFileSync(path.join(dir, f), "utf8")}`);
+					parts.push(`---\n## ${f}\n\n${await Bun.file(path.join(dir, f)).text()}`);
 				}
 			}
 
@@ -203,9 +203,9 @@ export function registerWikiTools(registry: ToolRegistry): void {
 			const content = input.content as string;
 
 			const dir = path.join(outputsDir(), topicSlug);
-			fs.mkdirSync(dir, { recursive: true });
+			mkdirSync(dir, { recursive: true });
 			const file = path.join(dir, `${querySlug}-${fileTs()}.md`);
-			fs.writeFileSync(file, content, "utf8");
+			await Bun.write(file, content);
 
 			return { saved: true, path: file };
 		},

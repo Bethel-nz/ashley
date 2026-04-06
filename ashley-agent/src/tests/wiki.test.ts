@@ -1,22 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import fs from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { topicSlug, writeScoutFindings, ensureWikiDirs } from "../tools/wiki";
+import { ensureWikiDirs, registerWikiTools, topicSlug, writeScoutFindings } from "../tools/wiki";
 import { ToolRegistry } from "../tools/registry";
-import { registerWikiTools } from "../tools/wiki";
 
 // Each test gets a fresh temp dir — prevents cross-test pollution and
 // avoids touching the real ~/.ashley directory.
 let tmpDir: string;
 
 beforeEach(() => {
-	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ashley-wiki-test-"));
+	tmpDir = mkdtempSync(path.join(os.tmpdir(), "ashley-wiki-test-"));
 	process.env.ASHLEY_DATA_DIR = tmpDir;
 });
 
 afterEach(() => {
-	fs.rmSync(tmpDir, { recursive: true, force: true });
+	rmSync(tmpDir, { recursive: true, force: true });
 	delete process.env.ASHLEY_DATA_DIR;
 });
 
@@ -55,8 +54,8 @@ describe("topicSlug", () => {
 describe("ensureWikiDirs", () => {
 	it("creates wiki/ and outputs/ under ASHLEY_DATA_DIR", () => {
 		ensureWikiDirs();
-		expect(fs.existsSync(path.join(tmpDir, "wiki"))).toBe(true);
-		expect(fs.existsSync(path.join(tmpDir, "outputs"))).toBe(true);
+		expect(existsSync(path.join(tmpDir, "wiki"))).toBe(true);
+		expect(existsSync(path.join(tmpDir, "outputs"))).toBe(true);
 	});
 
 	it("is idempotent — safe to call twice", () => {
@@ -68,30 +67,29 @@ describe("ensureWikiDirs", () => {
 // ── writeScoutFindings ────────────────────────────────────────────────────────
 
 describe("writeScoutFindings", () => {
-	it("writes content to wiki/{slug}/scout-{n}-{ts}.md", () => {
+	it("writes content to wiki/{slug}/scout-{n}-{ts}.md", async () => {
 		ensureWikiDirs();
-		const filePath = writeScoutFindings("m3-gpu", 1, "## Findings\nsome data");
-		expect(fs.existsSync(filePath)).toBe(true);
-		expect(fs.readFileSync(filePath, "utf8")).toContain("some data");
+		const filePath = await writeScoutFindings("m3-gpu", 1, "## Findings\nsome data");
+		expect(existsSync(filePath)).toBe(true);
+		expect(readFileSync(filePath, "utf8")).toContain("some data");
 	});
 
-	it("filename starts with scout-1-", () => {
+	it("filename starts with scout-1-", async () => {
 		ensureWikiDirs();
-		const filePath = writeScoutFindings("rust-async", 1, "content");
+		const filePath = await writeScoutFindings("rust-async", 1, "content");
 		expect(path.basename(filePath)).toMatch(/^scout-1-/);
 	});
 
-	it("creates topic dir if missing", () => {
+	it("creates topic dir if missing", async () => {
 		ensureWikiDirs();
-		writeScoutFindings("new-topic", 0, "data");
-		expect(fs.existsSync(path.join(tmpDir, "wiki", "new-topic"))).toBe(true);
+		await writeScoutFindings("new-topic", 0, "data");
+		expect(existsSync(path.join(tmpDir, "wiki", "new-topic"))).toBe(true);
 	});
 
-	it("different scout indices produce different files", () => {
+	it("different scout indices produce different files", async () => {
 		ensureWikiDirs();
-		const f1 = writeScoutFindings("topic", 1, "scout 1");
-		// Small delay to get distinct timestamps
-		const f2 = writeScoutFindings("topic", 2, "scout 2");
+		const f1 = await writeScoutFindings("topic", 1, "scout 1");
+		const f2 = await writeScoutFindings("topic", 2, "scout 2");
 		expect(f1).not.toBe(f2);
 		expect(path.basename(f1)).toMatch(/^scout-1-/);
 		expect(path.basename(f2)).toMatch(/^scout-2-/);
@@ -109,7 +107,7 @@ describe("list_wiki", () => {
 
 	it("lists a topic with no index as not compiled", async () => {
 		ensureWikiDirs();
-		writeScoutFindings("m3-gpu", 1, "raw findings");
+		await writeScoutFindings("m3-gpu", 1, "raw findings");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("list_wiki", {}, approve) as any;
@@ -123,9 +121,9 @@ describe("list_wiki", () => {
 	it("marks topic as compiled when index.md exists", async () => {
 		ensureWikiDirs();
 		const dir = path.join(tmpDir, "wiki", "rust-async");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "index.md"), "# Summary");
-		writeScoutFindings("rust-async", 1, "raw");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "index.md"), "# Summary");
+		await writeScoutFindings("rust-async", 1, "raw");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("list_wiki", {}, approve) as any;
@@ -137,7 +135,7 @@ describe("list_wiki", () => {
 
 	it("marks a just-written topic as fresh", async () => {
 		ensureWikiDirs();
-		writeScoutFindings("fresh-topic", 1, "data");
+		await writeScoutFindings("fresh-topic", 1, "data");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("list_wiki", {}, approve) as any;
@@ -160,7 +158,7 @@ describe("read_wiki", () => {
 
 	it("returns raw scout content when no index.md exists", async () => {
 		ensureWikiDirs();
-		writeScoutFindings("m3-gpu", 1, "## Reddit findings\nsome benchmark data");
+		await writeScoutFindings("m3-gpu", 1, "## Reddit findings\nsome benchmark data");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("read_wiki", { topic_slug: "m3-gpu" }, approve) as any;
@@ -173,9 +171,9 @@ describe("read_wiki", () => {
 	it("returns index.md first when it exists, without raw by default", async () => {
 		ensureWikiDirs();
 		const dir = path.join(tmpDir, "wiki", "rust-async");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "index.md"), "# Compiled Summary\nclean content");
-		writeScoutFindings("rust-async", 1, "raw messy scout data");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "index.md"), "# Compiled Summary\nclean content");
+		await writeScoutFindings("rust-async", 1, "raw messy scout data");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch(
@@ -191,9 +189,9 @@ describe("read_wiki", () => {
 	it("includes raw scout files when include_raw:true", async () => {
 		ensureWikiDirs();
 		const dir = path.join(tmpDir, "wiki", "rust-async");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "index.md"), "# Compiled Summary");
-		writeScoutFindings("rust-async", 1, "raw scout data");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "index.md"), "# Compiled Summary");
+		await writeScoutFindings("rust-async", 1, "raw scout data");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch(
@@ -209,9 +207,9 @@ describe("read_wiki", () => {
 	it("includes concept articles between index and raw", async () => {
 		ensureWikiDirs();
 		const dir = path.join(tmpDir, "wiki", "ml-basics");
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "index.md"), "# Index");
-		fs.writeFileSync(path.join(dir, "backpropagation.md"), "## Backprop explanation");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(path.join(dir, "index.md"), "# Index");
+		writeFileSync(path.join(dir, "backpropagation.md"), "## Backprop explanation");
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("read_wiki", { topic_slug: "ml-basics" }, approve) as any;
@@ -222,7 +220,7 @@ describe("read_wiki", () => {
 
 	it("returns placeholder when topic dir exists but is empty", async () => {
 		ensureWikiDirs();
-		fs.mkdirSync(path.join(tmpDir, "wiki", "empty-topic"), { recursive: true });
+		mkdirSync(path.join(tmpDir, "wiki", "empty-topic"), { recursive: true });
 
 		const registry = makeRegistry();
 		const result = await registry.dispatch("read_wiki", { topic_slug: "empty-topic" }, approve) as any;
@@ -251,8 +249,8 @@ describe("write_output", () => {
 		expect(result.saved).toBe(true);
 		expect(result.path).toContain("m3-gpu");
 		expect(result.path).toContain("best-for-ml");
-		expect(fs.existsSync(result.path)).toBe(true);
-		expect(fs.readFileSync(result.path, "utf8")).toContain("M3 Max is best");
+		expect(existsSync(result.path)).toBe(true);
+		expect(readFileSync(result.path, "utf8")).toContain("M3 Max is best");
 	});
 
 	it("creates topic dir under outputs/ if missing", async () => {
@@ -263,6 +261,6 @@ describe("write_output", () => {
 			{ topic_slug: "new-topic", query_slug: "q1", content: "answer" },
 			approve,
 		);
-		expect(fs.existsSync(path.join(tmpDir, "outputs", "new-topic"))).toBe(true);
+		expect(existsSync(path.join(tmpDir, "outputs", "new-topic"))).toBe(true);
 	});
 });

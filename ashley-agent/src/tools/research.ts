@@ -172,9 +172,11 @@ export function registerResearchTools(registry: ToolRegistry): void {
 			);
 
 			// Persist each scout's findings to wiki/{slug}/scout-{n}-{ts}.md
-			for (const [i, result] of results.entries()) {
-				writeScoutFindings(slug, i + 1, scoutToMarkdown(i + 1, topic, question, result));
-			}
+			await Promise.all(
+				results.map((result, i) =>
+					writeScoutFindings(slug, i + 1, scoutToMarkdown(i + 1, topic, question, result)),
+				),
+			);
 
 			// Merge for Ashley's immediate use
 			const merged = results
