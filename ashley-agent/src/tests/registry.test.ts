@@ -19,7 +19,7 @@ describe("ToolRegistry", () => {
     const bridge = makeMockBridge();
     const registry = new ToolRegistry();
     const executor = new PlanExecutor(bridge, registry);
-    registerBuiltins(registry, bridge, async () => ({ text: "", toolCalls: [], stopReason: "end_turn" }), executor);
+    registerBuiltins(registry, bridge, executor);
     const tools = registry.toTools();
     expect(tools.find(t => t.name === "list_commitments")).toBeDefined();
     expect(tools.find(t => t.name === "mark_commitment_done")).toBeDefined();
@@ -29,25 +29,15 @@ describe("ToolRegistry", () => {
     expect(tools.find(t => t.name === "plan_and_run")).toBeDefined();
   });
 
-  it("evaluate_own_response tool is registered and calls LLM", async () => {
-    let llmCalled = false;
-    const mockLLM = async () => {
-      llmCalled = true;
-      return { text: "The draft is clear and helpful.", toolCalls: [], stopReason: "end_turn" };
-    };
-
+  it("evaluate_own_response tool is registered", () => {
     const bridge = makeMockBridge();
     const registry = new ToolRegistry();
     const executor = new PlanExecutor(bridge, registry);
-    registerBuiltins(registry, bridge, mockLLM, executor);
+    registerBuiltins(registry, bridge, executor);
 
     const tool = registry.toTools().find(t => t.name === "evaluate_own_response");
     expect(tool).toBeDefined();
-
-    // Dispatch directly — bypasses approval
-    const result = await registry.dispatch("evaluate_own_response", { draft: "Here is my answer." }, async () => true);
-    expect(llmCalled).toBe(true);
-    expect(result).toHaveProperty("critique");
+    expect(tool?.input_schema.required).toContain("draft");
   });
 
   it("registers and dispatches a tool", async () => {

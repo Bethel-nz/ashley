@@ -156,9 +156,7 @@ async function callAnthropic(
     max_tokens: 4096,
     system: systemPrompt,
     messages: anthropicMessages,
-    ...(anthropicTools.length > 0
-      ? { tools: anthropicTools, parallel_tool_calls: true }
-      : {}),
+    ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
   });
 
   let text = "";
@@ -179,6 +177,34 @@ async function callAnthropic(
   }
 
   return { text, toolCalls, stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn" };
+}
+
+// ── Local model (Ollama / Gemma) ──────────────────────────────────────────────
+//
+// Used for background tasks (summarization critique, evaluate_own_response).
+// No tools, no streaming — just a single synchronous completion.
+
+export async function callLocalModel(
+  systemPrompt: string,
+  userPrompt: string,
+): Promise<string> {
+  const { default: OpenAI } = await import("openai");
+  const client = new OpenAI({
+    apiKey:  process.env.LOCAL_MODEL_API_KEY ?? "ollama",
+    baseURL: process.env.LOCAL_MODEL_URL ?? "http://localhost:11434/v1",
+  });
+  const model = process.env.LOCAL_MODEL_NAME ?? "gemma4b";
+
+  const resp = await client.chat.completions.create({
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user",   content: userPrompt   },
+    ],
+    stream: false,
+  });
+
+  return resp.choices[0]?.message?.content ?? "";
 }
 
 // ── Unified export ────────────────────────────────────────────────────────────

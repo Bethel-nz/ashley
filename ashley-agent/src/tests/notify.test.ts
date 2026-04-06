@@ -53,7 +53,7 @@ describe("Notify Tool (Agent Side)", () => {
     await bridge.connect();
     registry = new ToolRegistry();
     const executor = new PlanExecutor(bridge, registry);
-    registerBuiltins(registry, bridge, async () => ({ text: "", toolCalls: [], stopReason: "end_turn" }), executor);
+    registerBuiltins(registry, bridge, executor);
   });
 
   afterAll(() => {

@@ -29,3 +29,4 @@ export function buildMessages(
 }
 
 export { callProvider as callLLM } from "./provider";
+export { callLocalModel } from "./provider";

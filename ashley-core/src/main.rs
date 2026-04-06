@@ -37,12 +37,11 @@ async fn main() -> Result<()> {
     let memvid_path = format!("{}/memory.mv2", data_dir);
     let memvid = Arc::new(Mutex::new(MemvidStore::open_or_create(&memvid_path)?));
 
-    // Env config read once
-    let api_key  = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
-    let model    = std::env::var("PROVIDER_MODEL")
-        .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
-    let base_url = std::env::var("PROVIDER_BASE_URL")
-        .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
+    // Background model config (local Ollama/Gemma) — used by summarizer
+    let api_key  = std::env::var("LOCAL_MODEL_API_KEY").unwrap_or_else(|_| "ollama".into());
+    let model    = std::env::var("LOCAL_MODEL_NAME").unwrap_or_else(|_| "gemma4b".into());
+    let base_url = std::env::var("LOCAL_MODEL_URL")
+        .unwrap_or_else(|_| "http://localhost:11434/v1".into());
 
     // Aurora WorkerSystem — durable job queue with persistence + retry
     let workers = Arc::new(WorkerSystem::new(WorkerConfig {
@@ -123,7 +122,11 @@ async fn main() -> Result<()> {
     workers.start().await?;
 
     // Start IPC socket server (blocks until process exits)
-    let state = Arc::new(AppState { db, memvid });
+    let state = Arc::new(AppState {
+        db,
+        memvid,
+        watch_active: crate::vision::watcher::make_watch_flag(),
+    });
     ipc::start_server(&socket_path, state).await?;
 
     Ok(())

@@ -44,7 +44,7 @@ async function main() {
   // 5. Build registry
   const registry = new ToolRegistry();
   const executor = new PlanExecutor(bridge, registry);
-  registerBuiltins(registry, bridge, callLLM, executor);
+  registerBuiltins(registry, bridge, executor);
 
   // 5. Build loop
 

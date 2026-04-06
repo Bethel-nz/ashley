@@ -1,19 +1,12 @@
 import type { ToolRegistry } from "./registry";
 import type { AshleyBridge } from "../bridge";
 import type { LLMResponse } from "../llm";
+import { callLocalModel } from "../llm";
 import { PlanExecutor } from "../executor";
-
-type CallLLM = (
-  systemPrompt: string,
-  messages: any[],
-  tools: any[],
-  onToken?: (t: string) => void,
-) => Promise<LLMResponse>;
 
 export function registerBuiltins(
   registry: ToolRegistry,
   bridge: AshleyBridge,
-  callLLM: CallLLM,
   executor: PlanExecutor,
 ): void {
   registry.register({
@@ -321,12 +314,12 @@ export function registerBuiltins(
     },
     requiresApproval: false,
     execute: async (input) => {
-      const resp = await callLLM(
+      // Use local Gemma for critique — keeps this off the main (Groq) quota.
+      const critique = await callLocalModel(
         "You are a response quality reviewer. Given a draft response from an AI assistant named Ashley, identify any clear problems: factual errors, unhelpful vagueness, missing context, or wrong tone. Be concise — 2-3 sentences. If the response is good, say 'Looks good.'",
-        [{ role: "user", content: `Draft response:\n${input.draft as string}` }],
-        [], // no tools for the critic — prevents recursive loops
+        `Draft response:\n${input.draft as string}`,
       );
-      return { critique: resp.text };
+      return { critique };
     },
   });
 
