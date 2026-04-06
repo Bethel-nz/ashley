@@ -1,159 +1,182 @@
 // ashley-agent/src/loop.ts
 import type { AshleyBridge } from "./bridge";
-import type { ToolRegistry, ApprovalFn } from "./tools/registry";
 import type { LLMResponse } from "./llm";
-import { buildMemoryBlock, buildSystemPrompt, loadSystemPrompt } from "./prompt";
+import {
+	buildMemoryBlock,
+	buildSystemPrompt,
+	loadSystemPrompt,
+} from "./prompt";
+import type { ApprovalFn, ToolRegistry } from "./tools/registry";
 
-const WINDOW_SIZE       = 5;   // last N turns kept in short-term window
-const MEMORY_BUDGET     = 2000; // tokens allocated to memory block
+const WINDOW_SIZE = 5; // last N turns kept in short-term window
+const MEMORY_BUDGET = 2000; // tokens allocated to memory block
 const MAX_TOOL_ITERATIONS = 12; // ReAct cycle hard cap — prevents runaway tool chains
 
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 
 function dbg(label: string, data?: unknown) {
-  if (!DEBUG) return;
-  const prefix = `\x1b[2m[dbg:${label}]\x1b[0m`;
-  if (data === undefined) {
-    console.error(prefix);
-  } else {
-    console.error(prefix, JSON.stringify(data, null, 2));
-  }
+	if (!DEBUG) return;
+	const prefix = `\x1b[2m[dbg:${label}]\x1b[0m`;
+	if (data === undefined) {
+		console.error(prefix);
+	} else {
+		console.error(prefix, JSON.stringify(data, null, 2));
+	}
 }
 
-type Message = { role: string; content: string; tool_calls?: any[]; tool_call_id?: string };
+type Message = {
+	role: string;
+	content: string;
+	tool_calls?: any[];
+	tool_call_id?: string;
+};
 
 interface AgentLoopOptions {
-  bridge:    AshleyBridge;
-  registry:  ToolRegistry;
-  sessionId: string;
-  callLLM:   (
-    systemPrompt: string,
-    messages: any[],
-    tools: any[],
-    onToken?: (t: string) => void
-  ) => Promise<LLMResponse>;
-  approve:   ApprovalFn;
-  onToken?:  (text: string) => void;
+	bridge: AshleyBridge;
+	registry: ToolRegistry;
+	sessionId: string;
+	callLLM: (
+		systemPrompt: string,
+		messages: any[],
+		tools: any[],
+		onToken?: (t: string) => void,
+	) => Promise<LLMResponse>;
+	approve: ApprovalFn;
+	onToken?: (text: string) => void;
 }
 
 export class AgentLoop {
-  private window:     Message[] = [];
-  private basePrompt: string    = "";
+	private window: Message[] = [];
+	private basePrompt: string = "";
 
-  constructor(private opts: AgentLoopOptions) {}
+	constructor(private opts: AgentLoopOptions) {}
 
-  async init() {
-    this.basePrompt = await loadSystemPrompt();
-    dbg("prompt loaded", { chars: this.basePrompt.length });
-  }
+	async init() {
+		this.basePrompt = await loadSystemPrompt();
+		dbg("prompt loaded", { chars: this.basePrompt.length });
+	}
 
-  async turn(userMessage: string): Promise<string> {
-    const { bridge, registry, sessionId, callLLM, approve, onToken } = this.opts;
+	async turn(userMessage: string): Promise<string> {
+		const { bridge, registry, sessionId, callLLM, approve, onToken } =
+			this.opts;
 
-    // 1. WAKE — recall context
-    const recallResp = await bridge.send<{ facts: any[]; episodes: any[] }>({
-      op: "recall", query: userMessage, top_k: 8,
-    });
-    const recall = recallResp.data ?? { facts: [], episodes: [] };
-    dbg("recall", { facts: recall.facts.length, episodes: recall.episodes.length });
+		// 1. WAKE — recall context
+		const recallResp = await bridge.send<{ facts: any[]; episodes: any[] }>({
+			op: "recall",
+			query: userMessage,
+			top_k: 8,
+		});
+		const recall = recallResp.data ?? { facts: [], episodes: [] };
+		dbg("recall", {
+			facts: recall.facts.length,
+			episodes: recall.episodes.length,
+		});
 
-    // 2. BUILD — assemble prompt
-    const memoryBlock  = buildMemoryBlock(recall as any, MEMORY_BUDGET);
-    const systemPrompt = buildSystemPrompt(this.basePrompt, memoryBlock);
-    const messages: any[] = [
-      ...this.window.map((m) => ({
-        role: m.role,
-        content: m.content,
-        ...(m.tool_calls    ? { tool_calls:    m.tool_calls    } : {}),
-        ...(m.tool_call_id  ? { tool_call_id:  m.tool_call_id  } : {}),
-      })),
-      { role: "user", content: userMessage },
-    ];
+		// 2. BUILD — assemble prompt
+		const memoryBlock = buildMemoryBlock(recall as any, MEMORY_BUDGET);
+		const systemPrompt = buildSystemPrompt(this.basePrompt, memoryBlock);
+		const messages: any[] = [
+			...this.window.map((m) => ({
+				role: m.role,
+				content: m.content,
+				...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
+				...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}),
+			})),
+			{ role: "user", content: userMessage },
+		];
 
-    // 3 & 4. ReAct CALL + DISPATCH cycle
-    //
-    // Each iteration is one Reason→Act→Observe step:
-    //   Reason  — LLM produces text (the "thought") and decides which tools to call
-    //   Act     — we dispatch the tool(s)
-    //   Observe — results are added to messages; LLM gets them on the next call
-    //
-    // `parallel_tool_calls: false` (set in provider) enforces one tool at a time
-    // for OpenAI-compatible endpoints, making each iteration a true single-step.
-    const tools = registry.toTools();
-    let llmResp = await callLLM(systemPrompt, messages, tools, onToken);
-    let iterations = 0;
+		// 3 & 4. ReAct CALL + DISPATCH cycle
+		//
+		// Each iteration is one Reason→Act→Observe step:
+		//   Reason  — LLM produces text (the "thought") and decides which tools to call
+		//   Act     — we dispatch the tool(s)
+		//   Observe — results are added to messages; LLM gets them on the next call
+		//
+		// Groq: `parallel_tool_calls: false` keeps LLM to one tool per response.
+		// Anthropic: parallel tool calls are on by default; multiple may arrive per response.
+		// In both cases, received tool calls are dispatched concurrently via Promise.all.
+		const tools = registry.toTools();
+		let llmResp = await callLLM(systemPrompt, messages, tools, onToken);
+		let iterations = 0;
 
-    while (llmResp.toolCalls.length > 0) {
-      if (++iterations > MAX_TOOL_ITERATIONS) {
-        dbg("max_iterations_reached", { iterations });
-        break;
-      }
+		while (llmResp.toolCalls.length > 0) {
+			if (++iterations > MAX_TOOL_ITERATIONS) {
+				dbg("max_iterations_reached", { iterations });
+				break;
+			}
 
-      dbg(`react:step ${iterations}`, {
-        thought: llmResp.text || "(none)",
-        actions: llmResp.toolCalls.map(tc => ({ name: tc.name, input: tc.input })),
-      });
+			dbg(`react:step ${iterations}`, {
+				thought: llmResp.text || "(none)",
+				actions: llmResp.toolCalls.map((tc) => ({
+					name: tc.name,
+					input: tc.input,
+				})),
+			});
 
-      const assistantMsg = {
-        role: "assistant",
-        content: llmResp.text || "",
-        tool_calls: llmResp.toolCalls.map(tc => ({
-          id: tc.id,
-          type: "function",
-          function: { name: tc.name, arguments: JSON.stringify(tc.input) },
-        })),
-      };
-      messages.push(assistantMsg);
+			const assistantMsg = {
+				role: "assistant",
+				content: llmResp.text || "",
+				tool_calls: llmResp.toolCalls.map((tc) => ({
+					id: tc.id,
+					type: "function",
+					function: { name: tc.name, arguments: JSON.stringify(tc.input) },
+				})),
+			};
+			messages.push(assistantMsg);
 
-      // Serialize approval prompts so they never interleave in the terminal.
-      // Tool *execution* runs concurrently; approval *prompts* are queued.
-      let approvalQueue: Promise<boolean> = Promise.resolve(true);
-      const serializedApprove: ApprovalFn = (name, input) => {
-        const next = approvalQueue.then(() => approve(name, input));
-        approvalQueue = next.catch(() => false);
-        return next;
-      };
+			// Serialize approval prompts so they never interleave in the terminal.
+			// Tool *execution* runs concurrently; approval *prompts* are queued.
+			let approvalQueue: Promise<boolean> = Promise.resolve(true);
+			const serializedApprove: ApprovalFn = (name, input) => {
+				const next = approvalQueue.then(() => approve(name, input));
+				approvalQueue = next.catch(() => false);
+				return next;
+			};
 
-      const settled = await Promise.all(
-        llmResp.toolCalls.map(async (tc) => {
-          let output: any;
-          try {
-            output = await registry.dispatch(tc.name, tc.input, serializedApprove);
-          } catch (e) {
-            output = { error: String(e) };
-          }
-          dbg(`react:observe ${tc.name}`, output);
-          return { id: tc.id, output };
-        }),
-      );
+			const settled = await Promise.all(
+				llmResp.toolCalls.map(async (tc) => {
+					let output: any;
+					try {
+						output = await registry.dispatch(
+							tc.name,
+							tc.input,
+							serializedApprove,
+						);
+					} catch (e) {
+						output = { error: String(e) };
+					}
+					dbg(`react:observe ${tc.name}`, output);
+					return { id: tc.id, output };
+				}),
+			);
 
-      for (const { id, output } of settled) {
-        messages.push({
-          role:         "tool",
-          tool_call_id: id,
-          content:      JSON.stringify(output),
-        });
-      }
+			for (const { id, output } of settled) {
+				messages.push({
+					role: "tool",
+					tool_call_id: id,
+					content: JSON.stringify(output),
+				});
+			}
 
-      llmResp = await callLLM(systemPrompt, messages, tools, onToken);
-    }
+			llmResp = await callLLM(systemPrompt, messages, tools, onToken);
+		}
 
-    // 5. RESPOND — update window
-    this.window.push({ role: "user",      content: userMessage   });
-    this.window.push({ role: "assistant", content: llmResp.text  });
-    if (this.window.length > WINDOW_SIZE * 2) {
-      this.window = this.window.slice(-WINDOW_SIZE * 2);
-    }
+		// 5. RESPOND — update window
+		this.window.push({ role: "user", content: userMessage });
+		this.window.push({ role: "assistant", content: llmResp.text });
+		if (this.window.length > WINDOW_SIZE * 2) {
+			this.window = this.window.slice(-WINDOW_SIZE * 2);
+		}
 
-    // 6. COMMIT — persist raw turn
-    await bridge.send({
-      op:         "append_turn",
-      session_id:  sessionId,
-      user_msg:    userMessage,
-      ashley_msg:  llmResp.text,
-      tools_used:  llmResp.toolCalls.map((tc) => tc.name),
-    });
+		// 6. COMMIT — persist raw turn
+		await bridge.send({
+			op: "append_turn",
+			session_id: sessionId,
+			user_msg: userMessage,
+			ashley_msg: llmResp.text,
+			tools_used: llmResp.toolCalls.map((tc) => tc.name),
+		});
 
-    return llmResp.text;
-  }
+		return llmResp.text;
+	}
 }
