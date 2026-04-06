@@ -16,11 +16,57 @@ export interface PlanResult {
 	steps: PlanStep[];
 }
 
+export interface ResumeOptions {
+	/** Reset failed steps to pending and retry them. Default: false. */
+	retryFailed?: boolean;
+}
+
 export class PlanExecutor {
 	constructor(
 		private bridge: AshleyBridge,
 		private registry: ToolRegistry,
 	) {}
+
+	/**
+	 * Resume an interrupted or failed plan.
+	 *
+	 * - Resets any `running` steps to `pending` (they were mid-flight when process died)
+	 * - Optionally resets `failed` steps to `pending` for retry
+	 * - Resets plan-level status to `running`
+	 * - Calls run() — the DAG executor skips `done` steps naturally
+	 */
+	async resume(planId: string, approve: ApprovalFn, opts: ResumeOptions = {}): Promise<PlanResult> {
+		const resp = await this.bridge.send<any>({ op: "get_plan", id: planId });
+		if (!resp.ok) throw new Error(`get_plan failed: ${resp.error}`);
+
+		const plan = resp.data;
+		const steps: PlanStep[] = plan.steps ?? [];
+
+		// Cannot resume a completed plan
+		if (plan.status === "completed") {
+			return { status: "completed", steps };
+		}
+
+		// Reset interrupted steps (were running when process died)
+		const toReset = steps.filter(
+			(s) => s.status === "running" || (opts.retryFailed && s.status === "failed"),
+		);
+
+		for (const step of toReset) {
+			await this.bridge.send({
+				op: "reset_plan_step",
+				plan_id: planId,
+				step_id: step.step_id,
+				status: "pending",
+			});
+		}
+
+		// Reset plan-level status so the executor can re-enter
+		await this.bridge.send({ op: "reset_plan", id: planId });
+
+		// Hand off to the normal run loop — done steps are skipped automatically
+		return this.run(planId, approve);
+	}
 
 	async run(planId: string, approve: ApprovalFn): Promise<PlanResult> {
 		// Load the plan (steps come from lookup join in get_plan)

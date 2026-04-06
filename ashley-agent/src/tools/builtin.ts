@@ -466,6 +466,48 @@ export function registerBuiltins(
 		},
 	});
 
+	// ── resume_plan ────────────────────────────────────────────────────────────
+	registry.register({
+		name: "resume_plan",
+		description:
+			"Resume an interrupted or failed plan. Resets any steps that were mid-execution " +
+			"when the process died, then continues from where it left off. " +
+			"Already-completed steps are never re-run. " +
+			"Set retry_failed=true to also retry steps that failed last time.",
+		input_schema: {
+			type: "object",
+			properties: {
+				plan_id: {
+					type: "string",
+					description: "The plan ID from list_plans or plan_and_run",
+				},
+				retry_failed: {
+					type: "boolean",
+					description: "Also retry steps that failed previously. Default false.",
+				},
+			},
+			required: ["plan_id"],
+		},
+		requiresApproval: false,
+		execute: async (input, approve) => {
+			const planId = input.plan_id as string;
+			const retryFailed = (input.retry_failed as boolean) ?? false;
+
+			const result = await executor.resume(planId, approve, { retryFailed });
+
+			const summary = result.steps.map((s) => ({
+				step: s.step_id,
+				tool: s.tool,
+				status: s.status,
+				result: s.result_json
+					? (() => { try { return JSON.parse(s.result_json!); } catch { return s.result_json; } })()
+					: null,
+			}));
+
+			return { plan_id: planId, status: result.status, steps: summary };
+		},
+	});
+
 	// ── list_plans ─────────────────────────────────────────────────────────────
 	registry.register({
 		name: "list_plans",

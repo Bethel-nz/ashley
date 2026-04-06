@@ -119,6 +119,17 @@ pub enum Request {
     ListPlans {
         status: String,
     },
+    /// Reset a plan's status to "running" so the executor can resume it.
+    ResetPlan {
+        id: String,
+    },
+    /// Reset a single step's status (used by resume to clear stuck "running" steps).
+    ResetPlanStep {
+        plan_id: String,
+        step_id: String,
+        /// Target status — typically "pending" to re-run, or "failed" to mark abandoned.
+        status:  String,
+    },
     Query { aql: String },
 }
 

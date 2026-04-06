@@ -214,6 +214,22 @@ pub async fn complete_plan(db: &Aurora, plan_id: &str, status: &str) -> Result<(
     Ok(())
 }
 
+/// Reset a plan's status back to "running" so the executor can resume it.
+/// Step statuses must be reset separately via update_step.
+pub async fn reset_plan(db: &Aurora, plan_id: &str) -> Result<()> {
+    let aql = format!(r#"
+        mutation {{
+            update(
+                collection: "plans",
+                data: {{ status: "running" }},
+                where: {{ _sid: {{ eq: "{}" }} }}
+            ) {{ _sid }}
+        }}
+    "#, aql_escape(plan_id));
+    db.execute(aql).await?;
+    Ok(())
+}
+
 /// List plans filtered by status. Pass "" to get all plans.
 pub async fn list_plans(db: &Aurora, status: &str) -> Result<Vec<Plan>> {
     let where_clause = if status.is_empty() {
