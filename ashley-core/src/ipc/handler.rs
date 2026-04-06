@@ -8,7 +8,7 @@ use crate::memory::{
     facts::{upsert_fact, delete_fact},
     commitments::{create_commitment, list_commitments, update_commitment_status},
     reminders::create_reminder,
-    plans::{create_plan, get_plan, update_step, complete_plan, StepDef as PlanStepDef},
+    plans::{create_plan, get_plan, list_plans, update_step, complete_plan, StepDef as PlanStepDef},
 };
 use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
@@ -309,6 +309,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match complete_plan(&state.db, &id, &status).await {
                 Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::ListPlans { status } => {
+            crate::dbg!("list_plans", "status={:?}", status);
+            match list_plans(&state.db, &status).await {
+                Ok(plans) => Response::ok(serde_json::to_value(plans).unwrap()),
+                Err(e)    => Response::err(e.to_string()),
             }
         }
 

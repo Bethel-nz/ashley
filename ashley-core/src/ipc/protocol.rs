@@ -115,6 +115,10 @@ pub enum Request {
         id:     String,
         status: String,
     },
+    /// List plans by status ("pending", "running", "completed", "failed", or "" for all).
+    ListPlans {
+        status: String,
+    },
     Query { aql: String },
 }
 

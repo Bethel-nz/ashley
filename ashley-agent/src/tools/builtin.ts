@@ -466,6 +466,56 @@ export function registerBuiltins(
 		},
 	});
 
+	// ── list_plans ─────────────────────────────────────────────────────────────
+	registry.register({
+		name: "list_plans",
+		description:
+			"List existing plans from memory, optionally filtered by status. " +
+			"Use to check what plans are running, completed, or failed. " +
+			"status: 'pending' | 'running' | 'completed' | 'failed' | '' (all).",
+		input_schema: {
+			type: "object",
+			properties: {
+				status: {
+					type: "string",
+					description: "Filter by status. Empty string returns all plans.",
+				},
+			},
+			required: [],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const status = (input.status as string) ?? "";
+			const resp = await bridge.send<any>({ op: "list_plans", status });
+			if (!resp.ok) return { error: resp.error };
+			return { plans: resp.data };
+		},
+	});
+
+	// ── get_plan ────────────────────────────────────────────────────────────────
+	registry.register({
+		name: "get_plan",
+		description:
+			"Retrieve a specific plan with all its steps and their current status/results. " +
+			"Use to inspect a plan after plan_and_run, or to check progress of a running plan.",
+		input_schema: {
+			type: "object",
+			properties: {
+				plan_id: {
+					type: "string",
+					description: "The plan ID returned by plan_and_run or list_plans",
+				},
+			},
+			required: ["plan_id"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send<any>({ op: "get_plan", id: input.plan_id as string });
+			if (!resp.ok) return { error: resp.error };
+			return resp.data;
+		},
+	});
+
 	registry.register({
 		name: "observe_screen",
 		description:
