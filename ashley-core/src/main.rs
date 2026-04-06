@@ -46,7 +46,8 @@ async fn main() -> Result<()> {
     // Aurora WorkerSystem — durable job queue with persistence + retry
     let workers = Arc::new(WorkerSystem::new(WorkerConfig {
         storage_path:              format!("{}/workers", data_dir),
-        concurrency:               2,
+        // 1 thread prevents concurrent summarizer runs from persisted jobs
+        concurrency:               1,
         poll_interval_ms:          500,
         cleanup_interval_seconds:  3600,
     })?);

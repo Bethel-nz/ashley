@@ -47,8 +47,8 @@ export class AshleyBridge {
       const timer = setTimeout(() => {
         const idx = this.queue.findIndex((e) => e.timer === timer);
         if (idx !== -1) this.queue.splice(idx, 1);
-        reject(new Error("bridge request timed out after 30s"));
-      }, 30_000);
+        reject(new Error("bridge request timed out after 60s"));
+      }, 60_000);
 
       this.queue.push({ resolve, reject, timer });
     });

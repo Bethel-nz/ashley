@@ -1,0 +1,4 @@
+[test]
+# Exclude live integration tests (require Ollama running).
+# Run them explicitly: bun test ./src/tests/*.integration.test.ts
+include = ["src/tests/bridge.test.ts", "src/tests/prompt.test.ts", "src/tests/loop.test.ts", "src/tests/executor.test.ts", "src/tests/notify.test.ts", "src/tests/registry.test.ts"]

@@ -81,7 +81,14 @@ async function main() {
   });
   await loop.init();
 
-  // 6. REPL — no `output` so readline doesn't fight with our own writes
+  // 7. Warmup recall — fires a silent recall before the REPL opens so that
+  //    memvid loads its BM25 index now, not on the first user turn (which
+  //    would block for ~30s+ on cold start and time out the bridge).
+  process.stdout.write("Loading memory...");
+  await bridge.send({ op: "recall", query: "", top_k: 1 }).catch(() => {});
+  process.stdout.write(" ready.\n");
+
+  // 8. REPL — no `output` so readline doesn't fight with our own writes
   const rl = readline.createInterface({ input: process.stdin });
 
   const prompt = () => process.stdout.write("\nYOU > ");
