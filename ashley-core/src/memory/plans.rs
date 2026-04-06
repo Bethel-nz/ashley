@@ -214,32 +214,6 @@ pub async fn complete_plan(db: &Aurora, plan_id: &str, status: &str) -> Result<(
     Ok(())
 }
 
-pub async fn list_plans(db: &Aurora, status: &str) -> Result<Vec<Plan>> {
-    let aql = format!(r#"
-        query {{
-            plans(where: {{ status: {{ eq: "{}" }} }}) {{
-                _sid name goal trigger_kind status created_at
-            }}
-        }}
-    "#, aql_escape(status));
-
-    let result = db.execute(aql).await?;
-    if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
-        let plans = q.documents.into_iter().map(|doc| Plan {
-            id:           doc._sid.clone(),
-            name:         doc.data.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            goal:         doc.data.get("goal").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            trigger_kind: doc.data.get("trigger_kind").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            status:       doc.data.get("status").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            created_at:   doc.data.get("created_at").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            steps:        vec![],  // not loaded in list view
-        }).collect();
-        Ok(plans)
-    } else {
-        Err(anyhow::anyhow!("Expected query result"))
-    }
-}
-
 fn parse_depends_on(raw: &str) -> Vec<String> {
     serde_json::from_str(raw).unwrap_or_default()
 }
