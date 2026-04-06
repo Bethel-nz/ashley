@@ -150,6 +150,29 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::RecallByDate { query, start_iso, end_iso, top_k } => {
+            crate::dbg!("recall_by_date", "query={:?} range=[{}, {}]", query, start_iso, end_iso);
+            let mut mv = state.memvid.lock().await;
+            match mv.search_by_date_range(&query, top_k as usize, &start_iso, &end_iso) {
+                Ok(hits) => {
+                    let episodes: Vec<serde_json::Value> = hits.iter().map(|h| {
+                        serde_json::json!({
+                            "text":       h.text,
+                            "session_id": h.session_id,
+                            "timestamp":  h.timestamp,
+                            "frame_type": h.frame_type,
+                        })
+                    }).collect();
+                    crate::dbg!("recall_by_date:ok", "hits={}", episodes.len());
+                    Response::ok(serde_json::json!({ "episodes": episodes }))
+                }
+                Err(e) => {
+                    crate::dbg!("recall_by_date:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
         Request::Notify { title, body } => {
             crate::dbg!("notify", "title={:?}", title);
             send_notification(&title, &body);

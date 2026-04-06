@@ -49,6 +49,14 @@ pub enum Request {
         query: String,
         top_k: u8,
     },
+    /// Search Memvid frames within a UTC timestamp range.
+    /// `start_iso` and `end_iso` are ISO 8601 (e.g. "2026-04-06T00:00:00Z").
+    RecallByDate {
+        query:     String,
+        start_iso: String,
+        end_iso:   String,
+        top_k:     u8,
+    },
     /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
     IngestDocument {
         path:  String,
@@ -200,6 +208,27 @@ mod tests {
             Request::Recall { query, top_k } => {
                 assert_eq!(query, "past tasks");
                 assert_eq!(top_k, 8);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn test_recall_by_date_roundtrip() {
+        let req = Request::RecallByDate {
+            query:     "project discussion".into(),
+            start_iso: "2026-04-01T00:00:00Z".into(),
+            end_iso:   "2026-04-07T23:59:59Z".into(),
+            top_k:     5,
+        };
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
+        let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
+        match decoded {
+            Request::RecallByDate { query, start_iso, end_iso, top_k } => {
+                assert_eq!(query,     "project discussion");
+                assert_eq!(start_iso, "2026-04-01T00:00:00Z");
+                assert_eq!(end_iso,   "2026-04-07T23:59:59Z");
+                assert_eq!(top_k,     5);
             }
             _ => panic!("wrong variant"),
         }

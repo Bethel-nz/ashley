@@ -80,6 +80,68 @@ impl MemvidStore {
         self.do_search(query, top_k, Some("summary"))
     }
 
+    /// Search frames within a UTC timestamp range.
+    /// `start_iso` and `end_iso` are ISO 8601 strings (e.g. "2026-04-06T00:00:00Z").
+    /// Comparison is lexicographic — valid because ISO 8601 sorts chronologically.
+    /// Frames with no timestamp tag are excluded.
+    pub fn search_by_date_range(
+        &mut self,
+        query:     &str,
+        top_k:     usize,
+        start_iso: &str,
+        end_iso:   &str,
+    ) -> Result<Vec<EpisodicHit>> {
+        // Over-fetch to have enough results after date filtering
+        let fetch_k = top_k * 5;
+
+        let response = self.mem.search(SearchRequest {
+            query:                query.into(),
+            top_k:                fetch_k,
+            snippet_chars:        400,
+            uri:                  None,
+            scope:                None,
+            cursor:               None,
+            temporal:             None,
+            as_of_frame:          None,
+            as_of_ts:             None,
+            no_sketch:            false,
+            acl_context:          None,
+            acl_enforcement_mode: memvid_core::AclEnforcementMode::Audit,
+        })?;
+
+        let hits = response
+            .hits
+            .into_iter()
+            .filter_map(|h| {
+                let (session_id, timestamp, frame_type) = h
+                    .metadata
+                    .as_ref()
+                    .map(|m| {
+                        let e = &m.extra_metadata;
+                        (
+                            e.get("session_id").cloned().unwrap_or_default(),
+                            e.get("timestamp").cloned().unwrap_or_default(),
+                            e.get("type").cloned().unwrap_or_default(),
+                        )
+                    })
+                    .unwrap_or_else(|| (String::new(), String::new(), String::new()));
+
+                // Skip frames without a timestamp
+                if timestamp.is_empty() {
+                    return None;
+                }
+                // Lexicographic range check (ISO 8601 is lexicographically sortable)
+                if timestamp.as_str() < start_iso || timestamp.as_str() > end_iso {
+                    return None;
+                }
+                Some(EpisodicHit { text: h.text, session_id, timestamp, frame_type })
+            })
+            .take(top_k)
+            .collect();
+
+        Ok(hits)
+    }
+
     fn do_search(
         &mut self,
         query:      &str,
@@ -240,6 +302,56 @@ mod tests {
 
         let raw = store.search_raw("rockets", 5).unwrap();
         assert!(raw.iter().all(|h| h.frame_type == "raw"));
+    }
+
+    #[test]
+    fn test_search_by_date_range_returns_matching_frame() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        // Frame inside the target range
+        store.put_raw_turn(
+            "worked on feature X",
+            "Got it",
+            "s1",
+            "2026-04-04T10:00:00Z",
+        ).unwrap();
+        // Frame outside the target range
+        store.put_raw_turn(
+            "worked on feature Y",
+            "Noted",
+            "s1",
+            "2026-04-01T10:00:00Z",
+        ).unwrap();
+
+        let hits = store.search_by_date_range(
+            "feature",
+            5,
+            "2026-04-03T00:00:00Z",
+            "2026-04-05T23:59:59Z",
+        ).unwrap();
+
+        assert_eq!(hits.len(), 1, "should return exactly the in-range frame");
+        assert!(hits[0].text.contains("feature X"), "should be the April 4 frame");
+    }
+
+    #[test]
+    fn test_search_by_date_range_empty_when_no_frames_in_window() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_raw_turn("old conversation", "OK", "s1", "2026-03-01T00:00:00Z").unwrap();
+
+        let hits = store.search_by_date_range(
+            "conversation",
+            5,
+            "2026-04-01T00:00:00Z",
+            "2026-04-30T23:59:59Z",
+        ).unwrap();
+
+        assert_eq!(hits.len(), 0, "March frame should not appear in April range");
     }
 
     #[test]
