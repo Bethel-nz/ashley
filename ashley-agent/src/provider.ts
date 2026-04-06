@@ -207,10 +207,10 @@ async function callAnthropic(
 	};
 }
 
-// ── Local model (Ollama / Gemma) ──────────────────────────────────────────────
+// ── Local model (Ollama / any OpenAI-compatible) ──────────────────────────────
 //
-// Used for background tasks (summarization critique, evaluate_own_response).
-// No tools, no streaming — just a single synchronous completion.
+// Available for background tasks that should bypass the main provider quota.
+// Not currently invoked — wired up when a local model is available.
 
 export async function callLocalModel(
 	systemPrompt: string,

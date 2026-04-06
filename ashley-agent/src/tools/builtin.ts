@@ -1,6 +1,6 @@
 import type { AshleyBridge } from "../bridge";
 import type { PlanExecutor } from "../executor";
-import { callLocalModel } from "../llm";
+import { callLLM } from "../llm";
 import type { ToolRegistry } from "./registry";
 
 export function registerBuiltins(
@@ -324,10 +324,10 @@ export function registerBuiltins(
 		},
 		requiresApproval: false,
 		execute: async (input) => {
-			// Use local Gemma for critique — keeps this off the main (Groq) quota.
-			const critique = await callLocalModel(
+			const { text: critique } = await callLLM(
 				"You are a response quality reviewer. Given a draft response from an AI assistant named Ashley, identify any clear problems: factual errors, unhelpful vagueness, missing context, or wrong tone. Be concise — 2-3 sentences. If the response is good, say 'Looks good.'",
-				`Draft response:\n${input.draft as string}`,
+				[{ role: "user", content: `Draft response:\n${input.draft as string}` }],
+				[],
 			);
 			return { critique };
 		},
