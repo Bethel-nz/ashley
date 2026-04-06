@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "node:fs";
-import net from "node:net";
+import type { Server, Socket } from "bun";
 import { decode, encode } from "@msgpack/msgpack";
 import { AshleyBridge } from "../bridge";
 import { PlanExecutor } from "../executor";
@@ -9,40 +9,46 @@ import { ToolRegistry } from "../tools/registry";
 
 const TEST_SOCKET = "/tmp/ashley-notify-test.sock";
 
-// Mock server that mimics the Rust side's notify handling
-function startMockServer(): net.Server {
-	const server = net.createServer((sock) => {
-		sock.on("data", (data) => {
-			let offset = 0;
-			while (offset < data.length) {
-				const len = data.readUInt32BE(offset);
-				const payload = data.slice(offset + 4, offset + 4 + len);
-				const req = decode(payload) as any;
+// Mock server that mimics the Rust side's notify handling — uses Bun.listen()
+function startMockServer(): Server {
+	return Bun.listen<{ buf: Buffer }>({
+		unix: TEST_SOCKET,
+		socket: {
+			open(sock) {
+				sock.data = { buf: Buffer.alloc(0) };
+			},
+			data(sock, chunk) {
+				sock.data.buf = Buffer.concat([sock.data.buf, Buffer.from(chunk)]);
 
-				let resp: any;
-				if (req.op === "notify") {
-					// In a real test we'd check if title and body are present
-					resp = { ok: true, data: { sent: true } };
-				} else {
-					resp = { ok: true, data: {} };
+				while (sock.data.buf.length >= 4) {
+					const len = sock.data.buf.readUInt32BE(0);
+					if (sock.data.buf.length < 4 + len) break;
+
+					const payload = sock.data.buf.slice(4, 4 + len);
+					sock.data.buf = sock.data.buf.slice(4 + len);
+
+					const req = decode(payload) as any;
+					const resp =
+						req.op === "notify"
+							? { ok: true, data: { sent: true }, _seq: req._seq }
+							: { ok: true, data: {}, _seq: req._seq };
+
+					const respBytes = Buffer.from(encode(resp));
+					const frame = Buffer.allocUnsafe(4 + respBytes.length);
+					frame.writeUInt32BE(respBytes.length, 0);
+					respBytes.copy(frame, 4);
+					sock.write(frame);
 				}
-
-				const respBytes = encode({ ...resp, _seq: req._seq });
-				const frame = Buffer.allocUnsafe(4 + respBytes.length);
-				frame.writeUInt32BE(respBytes.length, 0);
-				Buffer.from(respBytes).copy(frame, 4);
-				sock.write(frame);
-
-				offset += 4 + len;
-			}
-		});
+			},
+			error(_sock, err) {
+				console.error("mock server socket error:", err);
+			},
+		},
 	});
-	server.listen(TEST_SOCKET);
-	return server;
 }
 
 describe("Notify Tool (Agent Side)", () => {
-	let server: net.Server;
+	let server: Server;
 	let bridge: AshleyBridge;
 	let registry: ToolRegistry;
 
@@ -60,7 +66,7 @@ describe("Notify Tool (Agent Side)", () => {
 
 	afterAll(() => {
 		bridge.disconnect();
-		server.close();
+		server.stop();
 		try {
 			fs.unlinkSync(TEST_SOCKET);
 		} catch {}
