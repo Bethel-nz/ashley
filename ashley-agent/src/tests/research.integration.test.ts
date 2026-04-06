@@ -13,9 +13,8 @@ import { registerWikiTools } from "../tools/wiki";
 import { registerResearchTools } from "../tools/research";
 
 const INTEGRATION = process.env.INTEGRATION === "1";
-const HAS_BRAVE = !!process.env.BRAVE_SEARCH_API_KEY;
 const HAS_GROQ = !!process.env.PROVIDER_API_KEY || !!process.env.GROQ_API_KEY;
-const skip = !INTEGRATION || !HAS_BRAVE || !HAS_GROQ;
+const skip = !INTEGRATION || !HAS_GROQ;
 
 let tmpDir: string;
 
