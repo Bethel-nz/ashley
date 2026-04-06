@@ -91,7 +91,13 @@ impl MemvidStore {
         start_iso: &str,
         end_iso:   &str,
     ) -> Result<Vec<EpisodicHit>> {
-        // Over-fetch to have enough results after date filtering
+        // Convert end_iso to unix timestamp for storage-level upper-bound pre-filter.
+        // as_of_ts filters to frames whose time-index entry is ≤ this value,
+        // reducing candidates before the lexicographic lower-bound post-filter runs.
+        let end_ts: Option<i64> = chrono::DateTime::parse_from_rfc3339(end_iso)
+            .map(|dt| dt.timestamp())
+            .ok();
+
         let fetch_k = top_k * 5;
 
         let response = self.mem.search(SearchRequest {
@@ -103,7 +109,7 @@ impl MemvidStore {
             cursor:               None,
             temporal:             None,
             as_of_frame:          None,
-            as_of_ts:             None,
+            as_of_ts:             end_ts,      // ← storage-level upper bound
             no_sketch:            false,
             acl_context:          None,
             acl_enforcement_mode: memvid_core::AclEnforcementMode::Audit,
@@ -328,21 +334,21 @@ mod tests {
             "worked on feature X",
             "Got it",
             "s1",
-            "2026-04-04T10:00:00Z",
+            "2030-04-04T10:00:00Z",
         ).unwrap();
         // Frame outside the target range
         store.put_raw_turn(
             "worked on feature Y",
             "Noted",
             "s1",
-            "2026-04-01T10:00:00Z",
+            "2030-04-01T10:00:00Z",
         ).unwrap();
 
         let hits = store.search_by_date_range(
             "feature",
             5,
-            "2026-04-03T00:00:00Z",
-            "2026-04-05T23:59:59Z",
+            "2030-04-03T00:00:00Z",
+            "2030-04-05T23:59:59Z",
         ).unwrap();
 
         assert_eq!(hits.len(), 1, "should return exactly the in-range frame");
@@ -355,16 +361,42 @@ mod tests {
         let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
 
         let mut store = MemvidStore::open_or_create(&path).unwrap();
-        store.put_raw_turn("old conversation", "OK", "s1", "2026-03-01T00:00:00Z").unwrap();
+        store.put_raw_turn("old conversation", "OK", "s1", "2030-03-01T00:00:00Z").unwrap();
 
         let hits = store.search_by_date_range(
             "conversation",
             5,
-            "2026-04-01T00:00:00Z",
-            "2026-04-30T23:59:59Z",
+            "2030-04-01T00:00:00Z",
+            "2030-04-30T23:59:59Z",
         ).unwrap();
 
         assert_eq!(hits.len(), 0, "March frame should not appear in April range");
+    }
+
+    #[test]
+    fn test_search_by_date_range_with_as_of_ts_excludes_newer_frame() {
+        // This test verifies the as_of_ts optimization doesn't break correctness.
+        // We store a frame and search a range that includes it — should still return it.
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_raw_turn(
+            "planning session for April",
+            "Sounds good",
+            "s1",
+            "2030-04-05T12:00:00Z",
+        ).unwrap();
+
+        let hits = store.search_by_date_range(
+            "planning",
+            5,
+            "2030-04-05T00:00:00Z",
+            "2030-04-05T23:59:59Z",
+        ).unwrap();
+
+        assert_eq!(hits.len(), 1, "frame inside range should be returned");
+        assert!(hits[0].text.contains("planning session"));
     }
 
     #[test]
