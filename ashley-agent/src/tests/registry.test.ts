@@ -1,8 +1,8 @@
-// ashley-agent/src/tests/registry.test.ts
 import { describe, it, expect, mock } from "bun:test";
 import { ToolRegistry } from "../tools/registry";
 import { registerBuiltins } from "../tools/builtin";
 import type { AshleyBridge } from "../bridge";
+import { PlanExecutor } from "../executor";
 
 function makeMockBridge(): AshleyBridge {
   return {
@@ -18,13 +18,15 @@ describe("ToolRegistry", () => {
   it("list_commitments tool is registered", () => {
     const bridge = makeMockBridge();
     const registry = new ToolRegistry();
-    registerBuiltins(registry, bridge, async () => ({ text: "", toolCalls: [], stopReason: "end_turn" }));
+    const executor = new PlanExecutor(bridge, registry);
+    registerBuiltins(registry, bridge, async () => ({ text: "", toolCalls: [], stopReason: "end_turn" }), executor);
     const tools = registry.toTools();
     expect(tools.find(t => t.name === "list_commitments")).toBeDefined();
     expect(tools.find(t => t.name === "mark_commitment_done")).toBeDefined();
     expect(tools.find(t => t.name === "forget_fact")).toBeDefined();
     expect(tools.find(t => t.name === "get_active_app")).toBeDefined();
     expect(tools.find(t => t.name === "create_reminder")).toBeDefined();
+    expect(tools.find(t => t.name === "plan_and_run")).toBeDefined();
   });
 
   it("evaluate_own_response tool is registered and calls LLM", async () => {
@@ -36,13 +38,14 @@ describe("ToolRegistry", () => {
 
     const bridge = makeMockBridge();
     const registry = new ToolRegistry();
-    registerBuiltins(registry, bridge, mockLLM);
+    const executor = new PlanExecutor(bridge, registry);
+    registerBuiltins(registry, bridge, mockLLM, executor);
 
     const tool = registry.toTools().find(t => t.name === "evaluate_own_response");
     expect(tool).toBeDefined();
 
     // Dispatch directly — bypasses approval
-    const result = await (registry as any).dispatch("evaluate_own_response", { draft: "Here is my answer." }, async () => true);
+    const result = await registry.dispatch("evaluate_own_response", { draft: "Here is my answer." }, async () => true);
     expect(llmCalled).toBe(true);
     expect(result).toHaveProperty("critique");
   });

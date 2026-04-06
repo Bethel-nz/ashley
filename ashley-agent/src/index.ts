@@ -4,6 +4,7 @@ import { ToolRegistry } from "./tools/registry";
 import { AgentLoop } from "./loop";
 import { callLLM } from "./llm";
 import { registerBuiltins } from "./tools/builtin";
+import { PlanExecutor } from "./executor";
 import readline from "readline";
 
 async function main() {
@@ -42,9 +43,11 @@ async function main() {
 
   // 5. Build registry
   const registry = new ToolRegistry();
-  registerBuiltins(registry, bridge, callLLM);
+  const executor = new PlanExecutor(bridge, registry);
+  registerBuiltins(registry, bridge, callLLM, executor);
 
   // 5. Build loop
+
   // Delay printing "ASHLEY > " until the first token arrives so that debug
   // lines (which fire before streaming starts) don't appear mid-prefix.
   let prefixPrinted = false;

@@ -1,6 +1,7 @@
 import type { ToolRegistry } from "./registry";
 import type { AshleyBridge } from "../bridge";
 import type { LLMResponse } from "../llm";
+import { PlanExecutor } from "../executor";
 
 type CallLLM = (
   systemPrompt: string,
@@ -13,6 +14,7 @@ export function registerBuiltins(
   registry: ToolRegistry,
   bridge: AshleyBridge,
   callLLM: CallLLM,
+  executor: PlanExecutor,
 ): void {
   registry.register({
     name: "get_date_time",
@@ -361,6 +363,79 @@ export function registerBuiltins(
       return resp.ok
         ? { scheduled: true, id: (resp.data as any)?.id }
         : { scheduled: false, error: resp.error };
+    },
+  });
+
+  registry.register({
+    name: "plan_and_run",
+    description:
+      "Generate and execute a multi-step plan. Use when the user's request requires more than two sequential tool calls, especially when later steps depend on the results of earlier ones. You define the steps; the executor runs them in dependency order and persists state. If any step fails, the plan stops. Return a summary of what happened after execution.",
+    input_schema: {
+      type: "object",
+      properties: {
+        name: {
+          type: "string",
+          description: "Short identifier for this plan, e.g. 'morning_checkin' or 'project_summary'",
+        },
+        goal: {
+          type: "string",
+          description: "What this plan is trying to achieve, in plain English",
+        },
+        steps: {
+          type: "array",
+          description: "Ordered list of steps. Each step has an id, tool name, input object, and optional list of step ids it depends on.",
+          items: {
+            type: "object",
+            properties: {
+              step_id:    { type: "string", description: "Local ID for this step, e.g. 's1', 's2'" },
+              tool:       { type: "string", description: "Name of the tool to call" },
+              input:      { type: "object", description: "Arguments for the tool" },
+              depends_on: { type: "array", items: { type: "string" }, description: "step_ids that must complete before this step runs. Empty array means no dependencies." },
+            },
+            required: ["step_id", "tool", "input", "depends_on"],
+          },
+        },
+      },
+      required: ["name", "goal", "steps"],
+    },
+    requiresApproval: false,
+    execute: async (input) => {
+      const rawSteps = (input.steps as any[]);
+      const stepDefs = rawSteps.map(s => ({
+        step_id:    s.step_id as string,
+        tool:       s.tool as string,
+        input_json: JSON.stringify(s.input ?? {}),
+        depends_on: (s.depends_on as string[]) ?? [],
+      }));
+
+      // Create plan in Aurora
+      const createResp = await bridge.send<any>({
+        op:           "create_plan",
+        name:         input.name as string,
+        goal:         input.goal as string,
+        trigger_kind: "user_request",
+        steps:        stepDefs,
+      });
+      if (!createResp.ok) return { error: createResp.error };
+
+      const planId = (createResp.data as any).id as string;
+
+      // Execute the plan
+      const result = await executor.run(planId, async () => true);
+
+      // Build a summary of step outcomes
+      const summary = result.steps.map(s => ({
+        step: s.step_id,
+        tool: s.tool,
+        status: s.status,
+        result: s.result_json ? (() => { try { return JSON.parse(s.result_json!); } catch { return s.result_json; } })() : null,
+      }));
+
+      return {
+        plan_id: planId,
+        status:  result.status,
+        steps:   summary,
+      };
     },
   });
 
