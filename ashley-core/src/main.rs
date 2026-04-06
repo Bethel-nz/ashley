@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
         db_path:              format!("{}/ashley.db", data_dir).into(),
         hot_cache_size_mb:    128,
         enable_wal:           true,
-        enable_write_buffering: false, // writes go direct to cold; prevents post-restart index gaps
+        enable_write_buffering: false,
         workers_enabled:      true,
         worker_threads:       2,
         ..Default::default()
@@ -48,10 +48,18 @@ async fn main() -> Result<()> {
     let base_url = std::env::var("PROVIDER_BASE_URL")
         .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
 
+    // Build AppState FIRST so hooks worker can push events through conn_tx.
+    // conn_tx starts as None (no client connected) — hooks push is a no-op until IPC connects.
+    let state = Arc::new(AppState {
+        db:           db.clone(),
+        memvid:       Arc::clone(&memvid),
+        watch_active: crate::vision::watcher::make_watch_flag(),
+        conn_tx:      Mutex::new(None),
+    });
+
     // Aurora WorkerSystem — durable job queue with persistence + retry
     let workers = Arc::new(WorkerSystem::new(WorkerConfig {
         storage_path:              format!("{}/workers", data_dir),
-        // 1 thread prevents concurrent summarizer runs from persisted jobs
         concurrency:               1,
         poll_interval_ms:          500,
         cleanup_interval_seconds:  3600,
@@ -64,7 +72,6 @@ async fn main() -> Result<()> {
         let api_key      = api_key.clone();
         let model        = model.clone();
         let base_url     = base_url.clone();
-        // Two separate clones: one borrowed by register_handler, one moved into the closure
         let workers_call = Arc::clone(&workers);
         let workers_cap  = Arc::clone(&workers);
 
@@ -83,7 +90,6 @@ async fn main() -> Result<()> {
                     eprintln!("summarizer error: {e}");
                 }
 
-                // Re-schedule 5 min from now
                 let next = Job::new("summarize_turns")
                     .with_timeout(120)
                     .scheduled_at(chrono::Utc::now() + chrono::Duration::minutes(5));
@@ -96,18 +102,18 @@ async fn main() -> Result<()> {
         }).await;
     }
 
-    // Register hooks handler — runs every 1 min, fires no-response reminders etc.
+    // Register hooks handler — passes AppState so hooks can push events to TypeScript.
     {
-        let db           = db.clone();
+        let state_hook   = Arc::clone(&state);
         let workers_call = Arc::clone(&workers);
         let workers_cap  = Arc::clone(&workers);
 
         workers_call.register_handler("run_hooks", move |_job| {
-            let db      = db.clone();
+            let state   = Arc::clone(&state_hook);
             let workers = Arc::clone(&workers_cap);
 
             async move {
-                if let Err(e) = worker::hooks::run_hooks(&db).await {
+                if let Err(e) = worker::hooks::run_hooks(&state).await {
                     eprintln!("hooks error: {e}");
                 }
                 let next = Job::new("run_hooks")
@@ -121,19 +127,11 @@ async fn main() -> Result<()> {
         }).await;
     }
 
-    // Kick off first summarizer run immediately (run_once is a no-op if nothing to summarize)
     workers.enqueue(Job::new("summarize_turns").with_timeout(120)).await?;
-    // Kick off first hooks run immediately
     workers.enqueue(Job::new("run_hooks").with_timeout(30)).await?;
     workers.start().await?;
 
     // Start IPC socket server (blocks until process exits)
-    let state = Arc::new(AppState {
-        db,
-        memvid,
-        watch_active: crate::vision::watcher::make_watch_flag(),
-        conn_tx: tokio::sync::Mutex::new(None),
-    });
     ipc::start_server(&socket_path, state).await?;
 
     Ok(())

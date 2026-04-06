@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import readline from "node:readline";
+import { statSync } from "node:fs";
 import { AshleyBridge } from "./bridge";
 import { PlanExecutor } from "./executor";
 import { callLLM } from "./llm";
@@ -8,8 +9,102 @@ import { registerBuiltins } from "./tools/builtin";
 import { ToolRegistry } from "./tools/registry";
 import { ensureWikiDirs } from "./tools/wiki";
 
+// ── Startup context helpers ───────────────────────────────────────────────────
+
+interface RecentTurn {
+	session_id: string;
+	user_msg: string;
+	ashley_msg: string;
+	created_at: string;
+}
+
+/**
+ * How many minutes since a given ISO timestamp.
+ */
+function minutesSince(iso: string): number {
+	return (Date.now() - new Date(iso).getTime()) / 60_000;
+}
+
+/**
+ * Human-readable gap like "2 hours ago", "3 days ago", "just now".
+ */
+function friendlyGap(minutes: number): string {
+	if (minutes < 2) return "just now";
+	if (minutes < 60) return `${Math.round(minutes)} minutes ago`;
+	const hours = minutes / 60;
+	if (hours < 24) return `${Math.round(hours)} hour${Math.round(hours) === 1 ? "" : "s"} ago`;
+	const days = hours / 24;
+	return `${Math.round(days)} day${Math.round(days) === 1 ? "" : "s"} ago`;
+}
+
+/**
+ * Detect whether this is a brand-new install by checking when the data dir
+ * was created. Returns true if it was created within the last 30 minutes.
+ */
+function isNewInstall(dataDir: string): boolean {
+	try {
+		const stat = statSync(dataDir);
+		return minutesSince(stat.birthtime.toISOString()) < 30;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Build the synthetic startup message Ashley receives before the user types.
+ * She processes this silently and responds with a warm greeting.
+ */
+function buildStartupMessage(
+	recentTurns: RecentTurn[],
+	dataDir: string,
+): string {
+	const isNew = recentTurns.length === 0 && isNewInstall(dataDir);
+
+	if (isNew) {
+		return [
+			"[SYSTEM: session_start, new_user]",
+			"",
+			"This is the very first session. You have no prior history with this person.",
+			"They just set you up. Welcome them warmly — you're meeting for the first time.",
+			"Ask them who they are, what they work on, and what they'd like your help with.",
+			"Keep it conversational, not like a form. One or two questions at a time.",
+			"Make them feel like they just gained a genuinely curious, capable friend.",
+		].join("\n");
+	}
+
+	if (recentTurns.length === 0) {
+		return [
+			"[SYSTEM: session_start, no_recent_history]",
+			"",
+			"You're starting fresh — no conversation history was found in the database yet.",
+			"Greet the user warmly and ask what's on their mind.",
+		].join("\n");
+	}
+
+	const lastTurn = recentTurns[recentTurns.length - 1]!;
+	const gap = friendlyGap(minutesSince(lastTurn.created_at));
+	const date = lastTurn.created_at.slice(0, 10);
+
+	const lines = [
+		`[SYSTEM: session_start, returning_user, last_seen=${gap}]`,
+		"",
+		`Last conversation was ${gap} (${date}).`,
+		`The last thing the user said: "${lastTurn.user_msg.slice(0, 120)}${lastTurn.user_msg.length > 120 ? "…" : ""}"`,
+		`Your last response: "${lastTurn.ashley_msg.slice(0, 120)}${lastTurn.ashley_msg.length > 120 ? "…" : ""}"`,
+		"",
+		"Greet them by acknowledging the gap naturally — don't read out these facts verbatim.",
+		"If it's been a while, note it. If it's been less than an hour, be casual.",
+		"Keep the greeting short. Let them lead.",
+	];
+
+	return lines.join("\n");
+}
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
 async function main() {
 	const socketPath = process.env.ASHLEY_SOCKET_PATH || "/tmp/ashley.sock";
+	const dataDir = process.env.ASHLEY_DATA_DIR || `${process.env.HOME}/.ashley`;
 
 	// 1. Start ashley-core (Rust)
 	console.log("Starting ashley-core...");
@@ -35,26 +130,21 @@ async function main() {
 	const bridge = new AshleyBridge(socketPath);
 	await bridge.connect();
 
-	// 4. Stamp session start time so Ashley never has to guess when we last spoke
+	// 4. Stamp session start time
 	await bridge.send({
 		op: "upsert_fact",
 		key: "last_session_at",
 		value: new Date().toISOString(),
 	});
 
-	// 5. Build registry
+	// 5. Build registry + executor
 	ensureWikiDirs();
 	const registry = new ToolRegistry();
 	const executor = new PlanExecutor(bridge, registry);
 	registerBuiltins(registry, bridge, executor);
 
-	// 5. Build loop
-
-	// Delay printing "ASHLEY > " until the first token arrives so that debug
-	// lines (which fire before streaming starts) don't appear mid-prefix.
+	// 6. Build agent loop
 	let prefixPrinted = false;
-
-	// Mutable approval handler — wired to the REPL's pendingApproval state below
 	let pendingApproval: ((granted: boolean) => void) | null = null;
 
 	const loop = new AgentLoop({
@@ -83,21 +173,58 @@ async function main() {
 	});
 	await loop.init();
 
-	// 7. Warmup recall — fires a silent recall before the REPL opens so that
-	//    memvid loads its BM25 index now, not on the first user turn (which
-	//    would block for ~30s+ on cold start and time out the bridge).
+	// 7. Warmup recall — primes Memvid BM25 index so first turn isn't sluggish
 	process.stdout.write("Loading memory...");
 	await bridge.send({ op: "recall", query: "", top_k: 1 }).catch(() => {});
 	process.stdout.write(" ready.\n");
 
-	// 8. REPL — no `output` so readline doesn't fight with our own writes
+	// 8. Register push handler for due reminders — fires when Rust hooks worker
+	//    pushes a "due_reminder" event during an active session. Injects it into
+	//    the agent loop so Ashley can decide how to notify with context.
+	bridge.onPush(async (event) => {
+		if (event.op === "due_reminder") {
+			const { title, body } = event.data as { id: string; title: string; body: string };
+			process.stdout.write("\n");
+			prefixPrinted = false;
+			try {
+				// Ashley sees the reminder and calls notify with her own wording
+				await loop.turn(
+					`[SYSTEM: reminder_due] The following reminder just came due. ` +
+					`Call the notify tool with a natural, contextual message based on what we've been ` +
+					`working on. Reminder: "${title}"${body ? ` — ${body}` : ""}. ` +
+					`After notifying, briefly acknowledge it to the user.`,
+				);
+			} catch (e) {
+				// Don't crash the session — fall through silently
+				console.error("[reminder hook]", e);
+			}
+			process.stdout.write("\n");
+			prompt();
+		}
+	});
+
+	// 9. Fetch recent turns and build warm startup greeting
+	const recentResp = await bridge.send<RecentTurn[]>({ op: "fetch_recent_turns", n: 3 }).catch(() => null);
+	const recentTurns: RecentTurn[] = recentResp?.ok ? (recentResp.data ?? []) : [];
+
+	const startupMessage = buildStartupMessage(recentTurns, dataDir);
+
+	// 10. REPL
 	const rl = readline.createInterface({ input: process.stdin });
 
 	const prompt = () => process.stdout.write("\nYOU > ");
 
-	// clear the console first
 	console.clear();
 	console.log("\nAshley is awake. (Ctrl+C to exit)");
+
+	// Fire the startup turn — Ashley greets proactively before the user types
+	prefixPrinted = false;
+	try {
+		await loop.turn(startupMessage);
+	} catch (e) {
+		console.error("Startup turn failed:", e);
+	}
+	process.stdout.write("\n");
 	prompt();
 
 	rl.on("line", async (line) => {

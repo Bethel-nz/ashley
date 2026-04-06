@@ -130,6 +130,10 @@ pub enum Request {
         /// Target status — typically "pending" to re-run, or "failed" to mark abandoned.
         status:  String,
     },
+    /// Fetch the last N turns (oldest-first). Used at startup for warm greeting.
+    FetchRecentTurns {
+        n: u8,
+    },
     Query { aql: String },
 }
 

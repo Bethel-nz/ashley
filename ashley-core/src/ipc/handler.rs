@@ -4,7 +4,7 @@ use crate::ipc::protocol::{Request, Response};
 use crate::memory::{
     memvid::MemvidStore,
     recall::recall,
-    turns::{append_turn, search_turns},
+    turns::{append_turn, fetch_recent, search_turns},
     facts::{upsert_fact, delete_fact},
     commitments::{create_commitment, list_commitments, update_commitment_status},
     reminders::create_reminder,
@@ -333,6 +333,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match update_step(&state.db, &plan_id, &step_id, &status, None).await {
                 Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::FetchRecentTurns { n } => {
+            crate::dbg!("fetch_recent_turns", "n={}", n);
+            match fetch_recent(&state.db, n as usize).await {
+                Ok(turns) => Response::ok(serde_json::to_value(turns).unwrap()),
+                Err(e)    => Response::err(e.to_string()),
             }
         }
 

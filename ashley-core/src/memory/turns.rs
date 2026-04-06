@@ -1,10 +1,10 @@
 // ashley-core/src/memory/turns.rs
 use anyhow::Result;
 use aurora_db::Aurora;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[allow(dead_code)]
-#[derive(Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Turn {
     pub id: String,
     pub session_id: String,
