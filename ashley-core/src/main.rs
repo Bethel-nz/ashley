@@ -21,6 +21,11 @@ async fn main() -> Result<()> {
     let socket_path = std::env::var("ASHLEY_SOCKET_PATH")
         .unwrap_or_else(|_| "/tmp/ashley.sock".into());
 
+    // Ensure CLIP model files are present (downloads once on first run, ~200 MB)
+    if let Err(e) = vision::clip::ensure_clip_models().await {
+        eprintln!("[startup] CLIP model download failed — vision will use lex-only: {e}");
+    }
+
     // Open Aurora
     let db = Aurora::with_config(AuroraConfig {
         db_path:              format!("{}/ashley.db", data_dir).into(),
