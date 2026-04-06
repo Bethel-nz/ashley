@@ -1,6 +1,7 @@
 import type { AshleyBridge } from "../bridge";
 import type { PlanExecutor } from "../executor";
 import { callLLM } from "../llm";
+import { resolveRelativeDate } from "../date-resolver";
 import type { ToolRegistry } from "./registry";
 import { registerWikiTools } from "./wiki";
 import { registerResearchTools } from "./research";
