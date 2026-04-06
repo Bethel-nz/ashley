@@ -101,6 +101,79 @@ async function callOpenAI(
 	}
 }
 
+/**
+ * Call any Groq/OpenAI-compatible model by explicit model ID.
+ * Always uses the OpenAI-compatible path — never routes to Anthropic.
+ * Intended for background inference tasks (e.g. the reflective judge) that
+ * need a specific model regardless of PROVIDER_SDK.
+ */
+export async function callProviderWithModel(
+  model: string,
+  systemPrompt: string,
+  messages: any[],
+  tools: any[],
+): Promise<LLMResponse> {
+  const { default: OpenAI } = await import("openai");
+  const client = new OpenAI({
+    apiKey:  process.env.PROVIDER_API_KEY ?? "dummy",
+    baseURL: process.env.PROVIDER_BASE_URL ?? "https://api.groq.com/openai/v1",
+  });
+
+  const makeRequest = async (withTools: boolean) => {
+    const stream = await client.chat.completions.create({
+      model,
+      max_tokens: 8192,
+      messages: [{ role: "system", content: systemPrompt }, ...messages],
+      ...(withTools && tools.length > 0
+        ? {
+            tools: tools.map((t) => ({
+              type: "function",
+              function: {
+                name:        t.name,
+                description: t.description,
+                parameters:  { ...t.input_schema, additionalProperties: false },
+              },
+            })),
+            parallel_tool_calls: false,
+          }
+        : {}),
+      stream: true,
+    });
+
+    let text = "";
+    const rawCalls: any[] = [];
+
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta;
+      if (delta?.content) text += delta.content;
+      if (delta?.tool_calls) {
+        for (const tc of delta.tool_calls) {
+          if (!rawCalls[tc.index])
+            rawCalls[tc.index] = { id: tc.id, name: tc.function?.name, input: "" };
+          if (tc.function?.arguments) rawCalls[tc.index].input += tc.function.arguments;
+        }
+      }
+    }
+
+    const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
+      id:    tc.id,
+      name:  tc.name,
+      input: JSON.parse(tc.input || "{}"),
+    }));
+
+    return { text, toolCalls, stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn" };
+  };
+
+  try {
+    return await makeRequest(true);
+  } catch (err: any) {
+    if (err?.code === "tool_use_failed" || err?.error?.code === "tool_use_failed") {
+      return await makeRequest(false);
+    }
+    throw err;
+  }
+}
+
 // ── Anthropic (Claude) ────────────────────────────────────────────────────────
 
 async function callAnthropic(

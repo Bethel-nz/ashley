@@ -1,111 +1,107 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { AshleyBridge, BridgeResponse } from "../bridge";
+import { describe, expect, it, mock } from "bun:test";
 import { ReflectiveModule } from "../reflective";
-import type { LLMResponse } from "../llm";
+import type { FactCheckReport } from "../reflective";
+import * as provider from "../provider";
 
-function makeBridge(facts: Array<{ key: string; value: string }>): AshleyBridge {
-	return {
-		send: async <T>(req: any): Promise<BridgeResponse<T>> => {
-			if (req.op === "recall") {
-				return { ok: true, data: { facts, episodes: [] } as any };
-			}
-			return { ok: true, data: {} as any };
-		},
-		onPush: () => {},
-		connect: async () => {},
-		disconnect: () => {},
-	} as unknown as AshleyBridge;
+mock.module("../provider", () => ({
+  callProviderWithModel: mock(async (model, sys, msgs, tools) => {
+    // The mock logic will be provided per test by overriding the mock implementation
+    return { text: "", toolCalls: [], stopReason: "end_turn" };
+  }),
+}));
+
+function makeBridge() {
+  return {
+    send: mock(async (req: any) => {
+      if (req.op === "recall_full")    return { ok: true, data: [] };
+      if (req.op === "search_chats")   return { ok: true, data: [] };
+      if (req.op === "recall_by_date") return { ok: true, data: { episodes: [] } };
+      return { ok: true, data: null };
+    }),
+  } as any;
 }
 
-// Stub LLM: returns "ok" or "contradiction" based on keyword in user message
-async function stubLLM(_sys: string, msgs: any[], _tools: any[]): Promise<LLMResponse> {
-	const content = msgs.find((m: any) => m.role === "user")?.content ?? "";
-	if (content.includes("CONTRADICT_ME")) {
-		return {
-			text: JSON.stringify({ ok: false, issues: ["Draft contradicts fact"], correctionHint: "Check your facts" }),
-			toolCalls: [],
-			stopReason: "end_turn",
-		};
-	}
-	return {
-		text: JSON.stringify({ ok: true, issues: [], correctionHint: "" }),
-		toolCalls: [],
-		stopReason: "end_turn",
-	};
+function mockLLM(text: string, toolCalls: any[] = []) {
+  const m = mock(async () => ({ text, toolCalls, stopReason: "end_turn" }));
+  (provider.callProviderWithModel as import("bun:test").Mock<any>).mockImplementation(m);
+  return m;
 }
 
 describe("ReflectiveModule", () => {
-	beforeEach(() => {
-		delete process.env.ASHLEY_REFLECTIVE_ENABLED;
-		delete process.env.ASHLEY_MAX_EVAL_PASSES;
-	});
+  it("returns empty claims when draft has no personal facts", async () => {
+    const bridge = makeBridge();
+    const llm    = mockLLM(JSON.stringify({ claims: [], revised_draft: null }));
+    const mod    = new ReflectiveModule(bridge, llm as any);
+    const report = await mod.check("The weather in Lagos is usually warm.");
+    expect(report.claims).toHaveLength(0);
+    expect(report.skipped).toBeUndefined();
+  });
 
-	afterEach(() => {
-		delete process.env.ASHLEY_REFLECTIVE_ENABLED;
-		delete process.env.ASHLEY_MAX_EVAL_PASSES;
-	});
+  it("returns skipped when ASHLEY_REFLECTIVE_ENABLED=false", async () => {
+    process.env.ASHLEY_REFLECTIVE_ENABLED = "false";
+    const mod    = new ReflectiveModule(makeBridge(), mockLLM("") as any);
+    const report = await mod.check("some draft");
+    expect(report.claims).toHaveLength(0);
+    expect(report.skipped).toBe(true);
+    delete process.env.ASHLEY_REFLECTIVE_ENABLED;
+  });
 
-	it("returns ok:true when draft is consistent", async () => {
-		const bridge = makeBridge([{ key: "user_name", value: "Bethel" }]);
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		const result = await module.check("Hello Bethel, here is your summary.");
-		expect(result.ok).toBe(true);
-		expect(result.issues).toHaveLength(0);
-	});
+  it("executes a recall_full tool call made by the judge and returns the verdict", async () => {
+    const sends: any[] = [];
+    const bridge = {
+      send: mock(async (req: any) => {
+        sends.push(req);
+        return { ok: true, data: [] };
+      }),
+    } as any;
 
-	it("returns ok:false and correctionHint when contradiction detected", async () => {
-		const bridge = makeBridge([{ key: "location", value: "Lagos" }]);
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		const result = await module.check("CONTRADICT_ME — user is in London.");
-		expect(result.ok).toBe(false);
-		expect(result.correctionHint).toBeTruthy();
-	});
+    let callCount = 0;
+    const llm = mock(async () => {
+      callCount++;
+      if (callCount === 1) {
+        // Judge requests recall_full on first call
+        return {
+          text: "",
+          toolCalls: [{ id: "tc1", name: "recall_full", input: { query: "deadline", top_k: 5 } }],
+          stopReason: "tool_use",
+        };
+      }
+      // Judge returns JSON report on second call
+      return {
+        text: JSON.stringify({
+          claims: [{ claim: "deadline is Friday", status: "invented", db_evidence: null, correction: null }],
+          revised_draft: null,
+        }),
+        toolCalls: [],
+        stopReason: "end_turn",
+      };
+    });
+    (provider.callProviderWithModel as import("bun:test").Mock<any>).mockImplementation(llm);
 
-	it("returns ok:true after maxEvalPasses even if contradictions exist", async () => {
-		process.env.ASHLEY_MAX_EVAL_PASSES = "2";
-		const bridge = makeBridge([{ key: "x", value: "y" }]);
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		await module.check("CONTRADICT_ME 1"); // pass 1
-		await module.check("CONTRADICT_ME 2"); // pass 2 (exhausted)
-		const result = await module.check("CONTRADICT_ME 3"); // pass 3 — should be force-ok
-		expect(result.ok).toBe(true);
-		expect(result.divergenceCapped).toBe(true);
-	});
+    const mod    = new ReflectiveModule(bridge, llm as any);
+    const report = await mod.check("Your deadline is Friday.");
 
-	it("resets pass count on newTurn()", async () => {
-		process.env.ASHLEY_MAX_EVAL_PASSES = "1";
-		const bridge = makeBridge([{ key: "x", value: "y" }]);
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		await module.check("CONTRADICT_ME"); // exhausts the single pass
-		module.newTurn();
-		const result = await module.check("CONTRADICT_ME");
-		// After reset, one pass is available again — contradiction detected
-		expect(result.ok).toBe(false);
-	});
+    expect(sends.some((s: any) => s.op === "recall_full")).toBe(true);
+    expect(report.claims).toHaveLength(1);
+    expect(report.claims[0]!.status).toBe("invented");
+  });
 
-	it("is a no-op when ASHLEY_REFLECTIVE_ENABLED=false", async () => {
-		process.env.ASHLEY_REFLECTIVE_ENABLED = "false";
-		const bridge = makeBridge([]);
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		const result = await module.check("CONTRADICT_ME — should be ignored");
-		expect(result.ok).toBe(true);
-		expect(result.skipped).toBe(true);
-	});
+  it("returns divergenceCapped after maxEvalPasses turns", async () => {
+    process.env.ASHLEY_MAX_EVAL_PASSES = "1";
+    const mod = new ReflectiveModule(makeBridge(), mockLLM(JSON.stringify({ claims: [], revised_draft: null })) as any);
+    mod.newTurn();
+    await mod.check("first call");            // uses pass 1
+    const second = await mod.check("second"); // should hit the cap
+    expect(second.divergenceCapped).toBe(true);
+    delete process.env.ASHLEY_MAX_EVAL_PASSES;
+  });
 
-	it("skips check and returns ok when no facts are stored", async () => {
-		const bridge = makeBridge([]); // empty facts
-		const module = new ReflectiveModule(bridge, stubLLM as any);
-		const result = await module.check("CONTRADICT_ME — no facts to check against");
-		expect(result.ok).toBe(true);
-		expect(result.skipped).toBe(true);
-	});
-
-	it("returns ok:true if LLM call throws", async () => {
-		const bridge = makeBridge([{ key: "k", value: "v" }]);
-		const throwingLLM = async () => { throw new Error("LLM unavailable"); };
-		const module = new ReflectiveModule(bridge, throwingLLM as any);
-		const result = await module.check("any draft");
-		expect(result.ok).toBe(true);
-		expect(result.skipped).toBe(true);
-	});
+  it("strips markdown fences from judge output before parsing", async () => {
+    const json   = JSON.stringify({ claims: [], revised_draft: null });
+    const llm    = mockLLM("```json\n" + json + "\n```");
+    const mod    = new ReflectiveModule(makeBridge(), llm as any);
+    const report = await mod.check("test draft");
+    expect(report.claims).toHaveLength(0);
+    expect(report.skipped).toBeUndefined();
+  });
 });

@@ -25,4 +25,4 @@ export function buildMessages(
 	return [...window, { role: "user", content: userMessage }];
 }
 
-export { callLocalModel, callProvider as callLLM } from "./provider";
+export { callLocalModel, callProvider as callLLM, callProviderWithModel } from "./provider";
