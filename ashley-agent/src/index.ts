@@ -3,6 +3,7 @@ import readline from "node:readline";
 import { statSync } from "node:fs";
 import { AshleyBridge } from "./bridge";
 import { PlanExecutor } from "./executor";
+import { IdleEngine } from "./idle";
 import { callLLM } from "./llm";
 import { AgentLoop } from "./loop";
 import { registerBuiltins } from "./tools/builtin";
@@ -100,6 +101,49 @@ function buildStartupMessage(
 	return lines.join("\n");
 }
 
+// ── Startup health check ──────────────────────────────────────────────────────
+
+/**
+ * Verifies the two critical read paths before the first user turn:
+ *   1. Facts DB (get_core_profile) — if broken, Ashley starts with no identity context
+ *   2. Episodic index (recall)     — primes the Memvid BM25 index as a side effect
+ *
+ * Uses Promise.allSettled so both checks always complete even if one fails.
+ * Results are printed as a single status line; warnings are shown in amber.
+ */
+async function runHealthCheck(bridge: AshleyBridge): Promise<void> {
+	process.stdout.write("Checking memory...");
+
+	const [profileResult, recallResult] = await Promise.allSettled([
+		bridge.send<Array<{ key: string; value: unknown }>>({ op: "get_core_profile" }),
+		bridge.send({ op: "recall", query: "", top_k: 1 }),
+	]);
+
+	const factsOk = profileResult.status === "fulfilled" && profileResult.value.ok;
+	const episodicOk = recallResult.status === "fulfilled";
+
+	const factCount =
+		factsOk && profileResult.status === "fulfilled"
+			? ((profileResult.value.data as any[]) ?? []).length
+			: 0;
+
+	const parts: string[] = [];
+
+	if (factsOk) {
+		parts.push(factCount > 0 ? `${factCount} fact${factCount === 1 ? "" : "s"}` : "no facts yet");
+	} else {
+		parts.push("\x1b[33m[!] facts DB unreadable — starting without profile\x1b[0m");
+	}
+
+	if (episodicOk) {
+		parts.push("episodic index ready");
+	} else {
+		parts.push("\x1b[33m[!] episodic memory unavailable\x1b[0m");
+	}
+
+	process.stdout.write(` ${parts.join(" · ")}\n`);
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -173,10 +217,10 @@ async function main() {
 	});
 	await loop.init();
 
-	// 7. Warmup recall — primes Memvid BM25 index so first turn isn't sluggish
-	process.stdout.write("Loading memory...");
-	await bridge.send({ op: "recall", query: "", top_k: 1 }).catch(() => {});
-	process.stdout.write(" ready.\n");
+	// 7. Health check — verifies critical DB ops and primes the Memvid BM25 index.
+	//    Runs both checks in parallel so the warmup adds no extra latency.
+	//    Failures are surfaced as visible warnings rather than silently swallowed.
+	await runHealthCheck(bridge);
 
 	// 8. Register push handler for due reminders — fires when Rust hooks worker
 	//    pushes a "due_reminder" event during an active session. Injects it into
@@ -227,6 +271,26 @@ async function main() {
 	process.stdout.write("\n");
 	prompt();
 
+	// 11. Idle engine — proactively initiates conversation when user is quiet.
+	const idle = new IdleEngine(bridge, async (initiative) => {
+		// Skip if a real user turn is currently being processed — don't interleave.
+		if (loop.isBusy) return;
+		process.stdout.write("\n");
+		prefixPrinted = false;
+		try {
+			await loop.turn(
+				`[SYSTEM: idle_initiative] You decided on your own to reach out. ` +
+				`Deliver this naturally to the user as if you just thought of it: "${initiative}"`,
+				{ synthetic: true },
+			);
+		} catch (e) {
+			console.error("[idle]", e);
+		}
+		process.stdout.write("\n");
+		prompt();
+	});
+	idle.start();
+
 	rl.on("line", async (line) => {
 		// Approval response takes priority over normal REPL
 		if (pendingApproval) {
@@ -247,6 +311,7 @@ async function main() {
 			return;
 		}
 
+		idle.noteUserActivity(); // reset idle timer on every user message
 		prefixPrinted = false;
 		try {
 			await loop.turn(line);
@@ -258,6 +323,7 @@ async function main() {
 	});
 
 	process.on("SIGINT", () => {
+		idle.stop();
 		core.kill();
 		process.exit();
 	});

@@ -119,6 +119,10 @@ pub enum Request {
     },
     /// Stop the background screen watcher.
     StopScreenWatch,
+    /// Scan a directory for photos, embed with CLIP, and store in Memvid.
+    ScanPhotos {
+        dir_path: String,
+    },
     /// AppleScript-based window control (macOS only).
     WindowControl {
         app_name: String,
@@ -146,6 +150,22 @@ pub enum Request {
         body:      Option<String>,
         remind_at: String,   // ISO 8601, e.g. "2026-04-06T09:00:00Z"
     },
+    /// Create an ongoing goal.
+    CreateGoal {
+        title: String,
+    },
+    /// Update a goal's progress note and/or status.
+    UpdateGoalProgress {
+        id:            String,
+        status:        String,
+        progress_note: Option<String>,
+    },
+    /// List goals by status (empty string for all).
+    ListGoals {
+        status: String,
+    },
+    /// Retrieve the combined agenda (pending reminders, pending commitments, active goals).
+    GetAgenda,
     /// Create a multi-step execution plan and persist all steps.
     CreatePlan {
         name:         String,
@@ -199,6 +219,10 @@ pub enum Request {
     FetchRecentTurns {
         n: u8,
     },
+    /// Fetch all stored facts — injected as the guaranteed identity block every turn.
+    /// Unlike `Recall`, this is key-based (not semantic) so identity facts are never
+    /// query-gated out of context.
+    GetCoreProfile,
     Query { aql: String },
 }
 

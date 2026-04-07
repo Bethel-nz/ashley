@@ -1,5 +1,9 @@
 import { describe, expect, it, mock, beforeEach } from "bun:test";
-import { callBrowserTask, BROWSER_TASK_MODEL, BROWSER_RESPONSES_BASE_URL } from "../tools/browser";
+import { GROQ_RESPONSES_URL, MODEL_JUDGE } from "../constants";
+import { callBrowserTask } from "../tools/browser";
+
+const BROWSER_TASK_MODEL         = MODEL_JUDGE;
+const BROWSER_RESPONSES_BASE_URL = GROQ_RESPONSES_URL;
 
 // Mock the global fetch for PinchTab API calls
 const mockFetch = mock(async (url: string, options?: any) => {

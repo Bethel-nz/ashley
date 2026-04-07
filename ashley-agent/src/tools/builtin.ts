@@ -191,6 +191,93 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "create_goal",
+		description:
+			"Create a new ongoing goal. Use when the user expresses a broad, long-term desire like 'get healthier', 'ship v1', or 'read more'. Unlike commitments (which are discrete tasks), goals are continuous and have progress notes.",
+		input_schema: {
+			type: "object",
+			properties: {
+				title: {
+					type: "string",
+					description: "The goal title, e.g. 'Get healthier' or 'Ship Ashley v1'",
+				},
+			},
+			required: ["title"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "create_goal",
+				title: input.title as string,
+			});
+			return resp.ok
+				? { created: true, id: (resp.data as any)?.id }
+				: { created: false, error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "update_goal_progress",
+		description:
+			"Update a goal's status or progress note. Use when the user makes progress on an ongoing goal or decides to abandon/complete it.",
+		input_schema: {
+			type: "object",
+			properties: {
+				id: {
+					type: "string",
+					description: "Goal ID returned by list_goals or create_goal",
+				},
+				status: {
+					type: "string",
+					enum: ["active", "completed", "abandoned"],
+					description: "The current status of the goal",
+				},
+				progress_note: {
+					type: "string",
+					description: "A short note about the latest progress or current state",
+				},
+			},
+			required: ["id", "status"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "update_goal_progress",
+				id: input.id as string,
+				status: input.status as string,
+				progress_note: (input.progress_note as string | undefined) ?? null,
+			});
+			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "list_goals",
+		description:
+			"List ongoing or past goals. Use to check high-level user objectives. Pass status='active' for current goals.",
+		input_schema: {
+			type: "object",
+			properties: {
+				status: {
+					type: "string",
+					enum: ["active", "completed", "abandoned", ""],
+					description: "Filter by status. Pass empty string for all.",
+				},
+			},
+			required: [],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const status = (input.status as string) ?? "active";
+			const resp = await bridge.send({
+				op: "list_goals",
+				status,
+			});
+			return resp.ok ? resp.data : { error: resp.error };
+		},
+	});
+
+	registry.register({
 		name: "propose_commitment",
 		description:
 			"Propose a specific, actionable commitment to help the user reach their goals. Use when the user expresses struggle with discipline, unfinished tasks, or vague intentions. The user will be asked to approve before it is saved. Include a concrete action, your reasoning, and an optional deadline.",
@@ -693,7 +780,7 @@ export function registerBuiltins(
 				constraints_json: s.constraints ? JSON.stringify(s.constraints) : null,
 			}));
 
-			// Create plan in Aurora
+			// Writing the DAG to Aurora first ensures the plan survives crashes before any tool execution begins.
 			const createResp = await bridge.send<any>({
 				op: "create_plan",
 				name: input.name as string,
@@ -709,7 +796,7 @@ export function registerBuiltins(
 			// the plan (observe_screen, mouse_action, etc.) still prompt the user.
 			const result = await executor.run(planId, approve);
 
-			// Build a summary of step outcomes
+			// Flatten step results into a human-readable summary for Ashley
 			const summary = result.steps.map((s) => ({
 				step: s.step_id,
 				tool: s.tool,
@@ -733,7 +820,6 @@ export function registerBuiltins(
 		},
 	});
 
-	// ── resume_plan ────────────────────────────────────────────────────────────
 	registry.register({
 		name: "resume_plan",
 		description:
@@ -775,7 +861,6 @@ export function registerBuiltins(
 		},
 	});
 
-	// ── list_plans ─────────────────────────────────────────────────────────────
 	registry.register({
 		name: "list_plans",
 		description:
@@ -801,7 +886,6 @@ export function registerBuiltins(
 		},
 	});
 
-	// ── get_plan ────────────────────────────────────────────────────────────────
 	registry.register({
 		name: "get_plan",
 		description:
@@ -962,6 +1046,54 @@ export function registerBuiltins(
 				button: (input.button as string) ?? "left",
 			});
 			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "save_page",
+		description:
+			"Extract readable text from a URL and ingest it into memory as a document. Use when the user asks you to save an article, read a blog post, or keep a web page for later. Uses Jina Reader API to get clean markdown without a browser.",
+		input_schema: {
+			type: "object",
+			properties: {
+				url: { type: "string", description: "The URL to save" },
+			},
+			required: ["url"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			try {
+				const url = input.url as string;
+				const resp = await fetch(`https://r.jina.ai/${url}`);
+				if (!resp.ok) return { error: `Failed to fetch: ${resp.statusText}` };
+				const text = await resp.text();
+				const tmpPath = `${process.env.HOME}/.ashley/outputs/clipper-${Date.now()}.md`;
+				await Bun.write(tmpPath, text);
+				const titleMatch = text.match(/^Title:\s*(.+)/m);
+				const title = titleMatch ? titleMatch[1] : "Web Clipping";
+				const ingestResp = await bridge.send({ op: "ingest_document", path: tmpPath, title });
+				return ingestResp.ok ? { saved: true, frame_id: (ingestResp.data as any)?.frame_id } : { error: ingestResp.error };
+			} catch (e: any) {
+				return { error: e.message };
+			}
+		},
+	});
+
+	registry.register({
+		name: "scan_photos",
+		description:
+			"Scan a local directory for images (JPG, PNG, WEBP), embed them using CLIP, and store them in memory so they can be found via semantic search later. Defaults to ~/Pictures if no path is provided.",
+		input_schema: {
+			type: "object",
+			properties: {
+				dir_path: { type: "string", description: "Directory to scan. Default: ~/Pictures" },
+			},
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const dir_path = (input.dir_path as string) || "~/Pictures";
+			const resp = await bridge.send({ op: "scan_photos", dir_path });
+			return resp.ok ? resp.data : { error: resp.error };
 		},
 	});
 }

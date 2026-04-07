@@ -1,4 +1,3 @@
-// ashley-agent/src/tools/filesystem.ts
 import type { AshleyBridge } from "../bridge";
 import type { ToolRegistry } from "./registry";
 

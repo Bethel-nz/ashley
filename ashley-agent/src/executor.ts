@@ -1,4 +1,3 @@
-// ashley-agent/src/executor.ts
 import type { AshleyBridge } from "./bridge";
 import { evaluateConstraints } from "./constraints";
 import type { StepConstraints } from "./constraints";
@@ -74,6 +73,7 @@ export class PlanExecutor {
   async run(planId: string, approve: ApprovalFn): Promise<PlanResult> {
     const g = getGuardrails();
 
+    // Performs an Aurora AQL lookup join to fetch the plan and all its associated plan_steps in a single query.
     const resp = await this.bridge.send<any>({ op: "get_plan", id: planId });
     if (!resp.ok) throw new Error(`get_plan failed: ${resp.error}`);
 
@@ -115,7 +115,7 @@ export class PlanExecutor {
 
       const step = ready[0]!;
 
-      // Ghost guard
+      // Ghost guard: prevents a step that was already dispatched (but hasn't returned) from being double-executed in the same tick.
       if (step.status === "running") continue;
 
       step.status = "running";
@@ -183,7 +183,7 @@ export class PlanExecutor {
           const constraints: StepConstraints = JSON.parse(step.constraints_json);
           const effect = evaluateConstraints(output, constraints);
 
-          // Apply skips to pending downstream steps
+          // Mark downstream steps as skipped
           for (const skipId of effect.skip) {
             const target = steps.find((s) => s.step_id === skipId);
             if (target && target.status === "pending") {
@@ -197,7 +197,7 @@ export class PlanExecutor {
             }
           }
 
-          // Apply forward patches to pending downstream steps
+          // Inject output fields from this step into downstream step inputs
           for (const { step_id, patch } of effect.patches) {
             const target = steps.find((s) => s.step_id === step_id);
             if (target && target.status === "pending") {

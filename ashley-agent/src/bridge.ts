@@ -96,14 +96,13 @@ export class AshleyBridge {
 				continue;
 			}
 
-			// Push event — discriminated by { push: true }
+			// Push event — discriminated by { push: true }. Detects unsolicited server-to-client push events (like background notifications) that bypass the standard request-response cycle.
 			if (typeof msg === "object" && msg !== null && (msg as any).push === true) {
 				const event = msg as PushEvent;
 				for (const handler of this.pushHandlers) handler(event);
 				continue;
 			}
 
-			// Regular response — FIFO queue
 			const pending = this.queue.shift();
 			if (!pending) {
 				console.error("bridge: received response with no pending request");

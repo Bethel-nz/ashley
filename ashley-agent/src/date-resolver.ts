@@ -1,4 +1,3 @@
-// ashley-agent/src/date-resolver.ts
 //
 // Converts relative or absolute date expressions to UTC ISO 8601 date ranges.
 // Accepts an optional `now` Date for deterministic testing.
@@ -24,7 +23,7 @@ export interface DateRange {
  *   anything else     — fallback: last 7 days inclusive
  */
 export function resolveRelativeDate(expression: string, now: Date = new Date()): DateRange {
-  // Snap to midnight UTC for deterministic day arithmetic
+  // Snaps to midnight UTC to ensure deterministic day arithmetic regardless of the local timezone.
   const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const expr  = expression.toLowerCase().trim();
 

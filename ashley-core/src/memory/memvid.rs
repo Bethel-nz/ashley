@@ -64,6 +64,17 @@ impl MemvidStore {
         Ok(())
     }
 
+    pub fn put_journal(&mut self, entry: &str, today_str: &str, timestamp: &str) -> Result<()> {
+        let opts = PutOptions::builder()
+            .uri(format!("mv2://journal/{}", today_str))
+            .tag("type", "journal")
+            .tag("timestamp", timestamp)
+            .build();
+        self.mem.put_bytes_with_options(entry.as_bytes(), opts)?;
+        self.mem.commit()?;
+        Ok(())
+    }
+
     /// Semantic + BM25 search across all frames (raw turns + summaries).
     pub fn search(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
         self.do_search(query, top_k, None, None)
@@ -315,7 +326,28 @@ impl MemvidStore {
                 self.mem.put_bytes_with_options(png_bytes, opts)?
             }
         };
+        self.mem.commit()?;
+        Ok(frame_id)
+    }
 
+    /// Ingest a photo from disk, embed with CLIP, and store in Memvid.
+    pub fn ingest_photo(&mut self, path: &str) -> Result<u64> {
+        let bytes = std::fs::read(path)?;
+        let file_name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+        let timestamp = chrono::Utc::now().to_rfc3339();
+
+        let opts = PutOptions::builder()
+            .uri(format!("mv2://photos/{}", file_name))
+            .tag("type", "photo")
+            .tag("timestamp", &timestamp)
+            .source_path(path)
+            .build();
+
+        // Photos *require* CLIP embedding to be searchable. If CLIP fails, we fail.
+        let embedding = crate::vision::clip::encode_image(&bytes)?;
+
+        // We store an empty string for the lexical text because we only care about semantic search for photos
+        let frame_id = self.mem.put_with_embedding_and_options(b"", embedding, opts)?;
         self.mem.commit()?;
         Ok(frame_id)
     }

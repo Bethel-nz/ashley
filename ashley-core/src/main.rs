@@ -70,15 +70,14 @@ async fn main() -> Result<()> {
 
     // Register summarizer handler
     {
-        let db           = db.clone();
-        let memvid       = Arc::clone(&memvid);
-        let api_key      = api_key.clone();
-        let model        = model.clone();
-        let base_url     = base_url.clone();
-        let workers_call = Arc::clone(&workers);
-        let workers_cap  = Arc::clone(&workers);
+        let db       = state.db.clone();
+        let memvid   = Arc::clone(&state.memvid);
+        let api_key  = api_key.clone();
+        let model    = model.clone();
+        let base_url = base_url.clone();
+        let workers_cap = Arc::clone(&workers);
 
-        workers_call.register_handler("summarize_turns", move |_job| {
+        workers.register_handler("summarize_turns", move |_job| {
             let db       = db.clone();
             let memvid   = Arc::clone(&memvid);
             let api_key  = api_key.clone();
@@ -91,6 +90,11 @@ async fn main() -> Result<()> {
                 let mut mv = memvid.lock().await;
                 if let Err(e) = worker::summarizer::run_once(&db, &mut mv, &api_key, &model, &base_url).await {
                     eprintln!("summarizer error: {e}");
+                }
+
+                // Also attempt journal entry (it safely bails if too early or already done)
+                if let Err(e) = worker::journal::run_journal(&db, &mut mv, &api_key, &model, &base_url).await {
+                    eprintln!("journal worker error: {e}");
                 }
 
                 let next = Job::new("summarize_turns")

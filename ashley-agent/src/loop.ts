@@ -1,17 +1,15 @@
-// ashley-agent/src/loop.ts
 import type { AshleyBridge } from "./bridge";
+import { LOOP_MEMORY_BUDGET, LOOP_WINDOW_SIZE } from "./constants";
 import { getGuardrails } from "./guardrails";
 import type { LLMResponse } from "./llm";
 import {
+	buildCoreProfileBlock,
 	buildMemoryBlock,
 	buildSystemPrompt,
 	loadSystemPrompt,
 } from "./prompt";
 import { ReflectiveModule } from "./reflective";
 import type { ApprovalFn, ToolRegistry } from "./tools/registry";
-
-const WINDOW_SIZE = 5; // last N turns kept in short-term window
-const MEMORY_BUDGET = 2000; // tokens allocated to memory block
 
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 
@@ -46,10 +44,20 @@ interface AgentLoopOptions {
 	onToken?: (text: string) => void;
 }
 
+interface TurnOptions {
+	/**
+	 * When true the turn was initiated by Ashley (e.g. idle engine), not by the
+	 * user. The internal system directive is NOT stored as a user_msg — only
+	 * Ashley's response is persisted so conversation history stays clean.
+	 */
+	synthetic?: boolean;
+}
+
 export class AgentLoop {
 	private window: Message[] = [];
 	private basePrompt: string = "";
 	private reflective: ReflectiveModule;
+	private _busy = false;
 
 	constructor(private opts: AgentLoopOptions) {
 		this.reflective = new ReflectiveModule(opts.bridge, (sys, msgs, tools) =>
@@ -57,12 +65,43 @@ export class AgentLoop {
 		);
 	}
 
-	async init() {
-		this.basePrompt = await loadSystemPrompt();
-		dbg("prompt loaded", { chars: this.basePrompt.length });
+	/** True while a turn is in flight. Callers should skip rather than queue. */
+	get isBusy(): boolean {
+		return this._busy;
 	}
 
-	async turn(userMessage: string): Promise<string> {
+	async init() {
+		this.basePrompt = await loadSystemPrompt();
+		// Seed window from DB so crash recovery resumes mid-conversation rather than cold-starting.
+		const seedResp = await this.opts.bridge
+			.send<Array<{ user_msg: string; ashley_msg: string }>>({
+				op: "fetch_recent_turns",
+				n: LOOP_WINDOW_SIZE,
+			})
+			.catch(() => null);
+		if (seedResp?.ok && seedResp.data) {
+			this.window = seedResp.data.flatMap((t) => [
+				{ role: "user", content: t.user_msg },
+				{ role: "assistant", content: t.ashley_msg },
+			]);
+		}
+		dbg("prompt loaded", { chars: this.basePrompt.length, window_seeded: this.window.length / 2 });
+	}
+
+	async turn(userMessage: string, opts: TurnOptions = {}): Promise<string> {
+		if (this._busy) {
+			dbg("turn:skipped — loop busy");
+			return "";
+		}
+		this._busy = true;
+		try {
+			return await this._turn(userMessage, opts);
+		} finally {
+			this._busy = false;
+		}
+	}
+
+	private async _turn(userMessage: string, opts: TurnOptions): Promise<string> {
 		const { bridge, registry, sessionId, callLLM, approve, onToken } =
 			this.opts;
 		const g = getGuardrails();
@@ -70,21 +109,33 @@ export class AgentLoop {
 		// Reset reflective divergence counter for this turn
 		this.reflective.newTurn();
 
-		// 1. WAKE — recall context
-		const recallResp = await bridge.send<{ facts: any[]; episodes: any[] }>({
-			op: "recall",
-			query: userMessage,
-			top_k: 8,
-		});
+		// 1. WAKE — recall episodic context + core profile in parallel.
+		//    Recall is semantic (query-dependent); profile is key-based (always complete).
+		const [recallResp, profileResp, agendaResp] = await Promise.all([
+			bridge.send<{ facts: any[]; episodes: any[] }>({
+				op: "recall",
+				query: userMessage,
+				top_k: 8,
+			}),
+			bridge.send<Array<{ key: string; value: unknown }>>({ op: "get_core_profile" }),
+			bridge.send<any[]>({ op: "get_agenda" }),
+		]);
 		const recall = recallResp.data ?? { facts: [], episodes: [] };
+		if (agendaResp.ok && agendaResp.data) {
+			(recall as any).agenda = agendaResp.data;
+		}
+		const profileFacts = profileResp.ok ? (profileResp.data ?? []) : [];
 		dbg("recall", {
-			facts: recall.facts.length,
 			episodes: recall.episodes.length,
+			profile_facts: profileFacts.length,
 		});
 
-		// 2. BUILD — assemble prompt
-		const memoryBlock = buildMemoryBlock(recall as any, MEMORY_BUDGET);
-		const systemPrompt = buildSystemPrompt(this.basePrompt, memoryBlock);
+		// 2. BUILD — assemble prompt.
+		//    Profile block is always injected first (guaranteed identity context).
+		//    Memory block contains only episodic context (full budget, no fact duplication).
+		const profileBlock = buildCoreProfileBlock(profileFacts);
+		const memoryBlock = buildMemoryBlock(recall as any, LOOP_MEMORY_BUDGET);
+		const systemPrompt = buildSystemPrompt(this.basePrompt, profileBlock, memoryBlock);
 		const messages: any[] = [
 			...this.window.map((m) => ({
 				role: m.role,
@@ -134,8 +185,7 @@ export class AgentLoop {
 			};
 			messages.push(assistantMsg);
 
-			// Serialize approval prompts so they never interleave in the terminal.
-			// Tool *execution* runs concurrently; approval *prompts* are queued.
+			// Enforces sequential execution of approval prompts so they don't overwrite each other in the terminal UI.
 			let approvalQueue: Promise<boolean> = Promise.resolve(true);
 			const serializedApprove: ApprovalFn = (name, input) => {
 				const next = approvalQueue.then(() => approve(name, input));
@@ -171,7 +221,7 @@ export class AgentLoop {
 			llmResp = await callLLM(systemPrompt, messages, tools, onToken);
 		}
 
-		// 5. REFLECT — verify personal claims via the gpt-oss-120b judge before responding
+		// 5. REFLECT — verify personal claims before responding
 		if (g.reflectiveEnabled && llmResp.text) {
 			const report = await this.reflective.check(llmResp.text);
 			dbg("reflective:report", {
@@ -217,15 +267,18 @@ export class AgentLoop {
 		// 6. RESPOND — update window
 		this.window.push({ role: "user", content: userMessage });
 		this.window.push({ role: "assistant", content: llmResp.text });
-		if (this.window.length > WINDOW_SIZE * 2) {
-			this.window = this.window.slice(-WINDOW_SIZE * 2);
+		if (this.window.length > LOOP_WINDOW_SIZE * 2) {
+			this.window = this.window.slice(-LOOP_WINDOW_SIZE * 2);
 		}
 
-		// 7. COMMIT — persist raw turn
+		// 7. COMMIT — persist raw turn.
+		// Synthetic turns (idle-initiated) store an empty user_msg so the
+		// "[SYSTEM: idle_initiative]" directive never pollutes conversation history.
+		// Ashley's response IS persisted so fetch_recent_turns reflects her output.
 		await bridge.send({
 			op: "append_turn",
 			session_id: sessionId,
-			user_msg: userMessage,
+			user_msg: opts.synthetic ? "" : userMessage,
 			ashley_msg: llmResp.text,
 			tools_used: llmResp.toolCalls.map((tc) => tc.name),
 		});

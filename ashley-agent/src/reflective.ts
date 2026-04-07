@@ -1,4 +1,3 @@
-// ashley-agent/src/reflective.ts
 //
 // Fact-grounded response validator.
 //
@@ -7,6 +6,7 @@
 // query_memory_by_date during its reasoning chain before returning a FactCheckReport.
 // Judgment happens after dynamic DB retrieval, not against a static context snapshot.
 
+import { MODEL_JUDGE } from "./constants";
 import { resolveRelativeDate } from "./date-resolver";
 import { getGuardrails } from "./guardrails";
 import { callProviderWithModel } from "./provider";
@@ -118,8 +118,6 @@ const REFLECTIVE_TOOLS = [
   },
 ];
 
-// ── ReflectiveModule ──────────────────────────────────────────────────────────
-
 export class ReflectiveModule {
   private passCount = 0;
 
@@ -138,6 +136,7 @@ export class ReflectiveModule {
   async check(draft: string): Promise<FactCheckReport> {
     const g = getGuardrails();
 
+    // Disabling the reflective module bypasses the check entirely, acting as an intentional degradation for speed or cost.
     if (!g.reflectiveEnabled) {
       return { claims: [], skipped: true };
     }
@@ -148,10 +147,11 @@ export class ReflectiveModule {
 
     this.passCount++;
 
-    const reflectiveModel = process.env.ASHLEY_REFLECTIVE_MODEL ?? "openai/gpt-oss-120b";
+    const reflectiveModel = process.env.ASHLEY_REFLECTIVE_MODEL ?? MODEL_JUDGE;
 
-    // Show thinking indicator; cleared in the finally block
-    process.stdout.write("\x1b[2m  thinking...\x1b[0m");
+    // Show thinking indicator on its own line so clearing it doesn't erase
+    // any response text that may be on the current line.
+    process.stdout.write("\n\x1b[2m  thinking...\x1b[0m");
 
     try {
       const messages: any[] = [
@@ -172,7 +172,7 @@ export class ReflectiveModule {
           return this.parseReport(resp.text);
         }
 
-        // Add the assistant's tool-use turn to messages
+        // Record the assistant's tool-use turn so the model sees its own decisions
         messages.push({
           role: "assistant",
           content: resp.text || "",
@@ -183,7 +183,7 @@ export class ReflectiveModule {
           })),
         });
 
-        // Execute each tool call and append results
+        // Run each tool and feed results back before the next LLM call
         for (const tc of resp.toolCalls) {
           const result = await this.executeTool(tc.name, tc.input);
           messages.push({ role: "tool", tool_call_id: tc.id, content: result });
@@ -193,9 +193,9 @@ export class ReflectiveModule {
       // Exceeded MAX_TOOL_ROUNDS without a terminal response
       return { claims: [], skipped: true };
     } finally {
-      // Clear thinking indicator
-      if (process.stdout.clearLine) process.stdout.clearLine(0);
-      if (process.stdout.cursorTo)  process.stdout.cursorTo(0);
+      // Erase the "thinking..." line (\r = col 0, \x1b[K = clear to end),
+      // then step back up one line so the caller's trailing \n lands correctly.
+      process.stdout.write("\r\x1b[K\x1b[1A");
     }
   }
 

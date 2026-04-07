@@ -1,4 +1,3 @@
-// ashley-agent/src/llm.ts
 export type Message = {
 	role: "user" | "assistant" | "system" | "tool";
 	content: string;

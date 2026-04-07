@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "bun run src/index.ts",
+    "reset": "bun run src/reset.ts",
     "test": "bun test"
   },
   "dependencies": {

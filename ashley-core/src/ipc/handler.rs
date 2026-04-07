@@ -5,10 +5,12 @@ use crate::memory::{
     memvid::MemvidStore,
     recall::recall,
     turns::{append_turn, fetch_recent, search_turns},
-    facts::{upsert_fact, delete_fact},
+    facts::{upsert_fact, delete_fact, fetch_all_facts},
     commitments::{create_commitment, list_commitments, update_commitment_status},
     reminders::create_reminder,
     plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, skip_step, patch_step_input, StepDef as PlanStepDef},
+    goals::{create_goal, update_goal_progress, list_goals},
+    agenda::get_agenda,
 };
 use crate::fs::{
     db::open_files_db,
@@ -47,6 +49,36 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                     crate::dbg!("recall:err", "{e}");
                     Response::err(e.to_string())
                 }
+            }
+        }
+
+        Request::CreateGoal { title } => {
+            crate::dbg!("create_goal", "title={:?}", title);
+            match create_goal(&state.db, &title).await {
+                Ok(id) => Response::ok(serde_json::json!({ "id": id })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+        Request::UpdateGoalProgress { id, status, progress_note } => {
+            crate::dbg!("update_goal_progress", "id={:?} status={:?}", id, status);
+            match update_goal_progress(&state.db, &id, &status, progress_note.as_deref()).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+        Request::ListGoals { status } => {
+            crate::dbg!("list_goals", "status={:?}", status);
+            match list_goals(&state.db, &status).await {
+                Ok(records) => Response::ok(serde_json::to_value(records).unwrap()),
+                Err(e)      => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetAgenda => {
+            crate::dbg!("get_agenda", "");
+            match get_agenda(&state.db).await {
+                Ok(items) => Response::ok(serde_json::to_value(items).unwrap()),
+                Err(e)    => Response::err(e.to_string()),
             }
         }
 
@@ -407,7 +439,38 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::StopScreenWatch => {
             crate::dbg!("stop_screen_watch", "");
             stop_watch(&state.watch_active);
-            Response::ok(serde_json::json!({ "watching": false }))
+            Response::ok(serde_json::json!({ "stopped": true }))
+        }
+
+        Request::ScanPhotos { dir_path } => {
+            crate::dbg!("scan_photos", "dir={:?}", dir_path);
+            let mut total = 0;
+            let mut failed = 0;
+
+            // Expand ~ to HOME for the rust side if passed
+            let expanded_path = if dir_path.starts_with("~/") {
+                let home = std::env::var("HOME").unwrap_or_default();
+                dir_path.replacen("~", &home, 1)
+            } else {
+                dir_path.clone()
+            };
+
+            let walker = walkdir::WalkDir::new(&expanded_path).into_iter().filter_map(|e| e.ok());
+            for entry in walker {
+                if !entry.file_type().is_file() { continue; }
+                let path = entry.path();
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                if ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" {
+                    let mut mv = state.memvid.lock().await;
+                    if mv.ingest_photo(path.to_str().unwrap_or_default()).is_ok() {
+                        total += 1;
+                    } else {
+                        failed += 1;
+                    }
+                }
+            }
+            crate::dbg!("scan_photos:done", "total={} failed={}", total, failed);
+            Response::ok(serde_json::json!({ "ingested": total, "failed": failed }))
         }
 
         Request::WindowControl { app_name, action, x, y } => {
@@ -519,6 +582,25 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match fetch_recent(&state.db, n as usize).await {
                 Ok(turns) => Response::ok(serde_json::to_value(turns).unwrap()),
                 Err(e)    => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetCoreProfile => {
+            crate::dbg!("get_core_profile", "");
+            match fetch_all_facts(&state.db).await {
+                Ok(facts) => {
+                    // Strip housekeeping keys that are internal timestamps, not identity facts.
+                    let data: Vec<serde_json::Value> = facts.into_iter()
+                        .filter(|f| f.key != "last_session_at")
+                        .map(|f| serde_json::json!({ "key": f.key, "value": f.value }))
+                        .collect();
+                    crate::dbg!("get_core_profile:ok", "facts={}", data.len());
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => {
+                    crate::dbg!("get_core_profile:err", "{e}");
+                    Response::err(e.to_string())
+                }
             }
         }
 

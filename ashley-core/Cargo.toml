@@ -16,8 +16,9 @@ anyhow      = { workspace = true }
 xcap        = { workspace = true }
 enigo       = { workspace = true }
 base64      = { workspace = true }
-walkdir     = "2"
-sha2        = "0.10"
+whisper-guard = { path = "../extras/minutes/crates/whisper-guard" }
+walkdir       = "2"
+sha2          = "0.10"
 rusqlite    = { version = "0.31", features = ["bundled"] }
 notify-rust = "4"
 

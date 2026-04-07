@@ -1,4 +1,3 @@
-// ashley-agent/src/constraints.ts
 //
 // Pure, synchronous constraint evaluator for the DAG executor.
 // No I/O, no async — just data-in, decision-out.

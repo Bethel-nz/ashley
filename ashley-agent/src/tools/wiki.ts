@@ -1,4 +1,3 @@
-// ashley-agent/src/tools/wiki.ts
 //
 // Filesystem tools for Ashley's personal knowledge base.
 //
@@ -63,6 +62,7 @@ export async function writeScoutFindings(
 	content: string,
 ): Promise<string> {
 	const dir = path.join(wikiDir(), slug);
+	// Side-effect: creates the directory structure synchronously on disk if it doesn't exist before writing.
 	mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `scout-${scoutIndex}-${fileTs()}.md`);
 	await Bun.write(file, content);
@@ -72,7 +72,6 @@ export async function writeScoutFindings(
 // ── Tool implementations ──────────────────────────────────────────────────────
 
 export function registerWikiTools(registry: ToolRegistry): void {
-	// ── list_wiki ──────────────────────────────────────────────────────────────
 	registry.register({
 		name: "list_wiki",
 		description:
@@ -110,7 +109,6 @@ export function registerWikiTools(registry: ToolRegistry): void {
 		},
 	});
 
-	// ── read_wiki ──────────────────────────────────────────────────────────────
 	registry.register({
 		name: "read_wiki",
 		description:
@@ -143,7 +141,7 @@ export function registerWikiTools(registry: ToolRegistry): void {
 			const files = readdirSync(dir).sort();
 			const parts: string[] = [];
 
-			// Always include index.md first (compiled summary)
+			// Compiled index always comes first — scouts are appended after
 			const indexPath = path.join(dir, "index.md");
 			if (await Bun.file(indexPath).exists()) {
 				parts.push(`# Wiki: ${slug}\n\n${await Bun.file(indexPath).text()}`);
@@ -173,7 +171,6 @@ export function registerWikiTools(registry: ToolRegistry): void {
 		},
 	});
 
-	// ── write_output ───────────────────────────────────────────────────────────
 	registry.register({
 		name: "write_output",
 		description:

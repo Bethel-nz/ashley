@@ -6,7 +6,38 @@
 //
 // Set PROVIDER_SDK=anthropic to force Anthropic regardless of NODE_ENV.
 
+import {
+	GROQ_CHAT_URL,
+	LOCAL_MODEL_URL,
+	MODEL_CLAUDE,
+	MODEL_LOCAL,
+	MODEL_MAIN,
+	PROVIDER_MAX_RETRIES,
+} from "./constants";
 import type { LLMResponse, ToolCall } from "./llm";
+
+// ── Rate-limit retry ──────────────────────────────────────────────────────────
+// Groq returns 429 with a `retry-after` header (seconds). We honour it and
+// retry up to MAX_RETRIES times before surfacing the error.
+
+async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+	let lastErr: any;
+	for (let attempt = 0; attempt < PROVIDER_MAX_RETRIES; attempt++) {
+		try {
+			return await fn();
+		} catch (err: any) {
+			const status = err?.status ?? err?.response?.status;
+			if (status !== 429) throw err;
+
+			const retryAfter = Number(err?.headers?.["retry-after"] ?? err?.response?.headers?.["retry-after"] ?? 5);
+			const wait = (retryAfter + attempt) * 1000; // small backoff on top
+			process.stderr.write(`[provider] 429 — waiting ${retryAfter}s before retry ${attempt + 1}/${PROVIDER_MAX_RETRIES}\n`);
+			await new Promise((r) => setTimeout(r, wait));
+			lastErr = err;
+		}
+	}
+	throw lastErr;
+}
 
 const useAnthropic =
 	process.env.PROVIDER_SDK === "anthropic" ||
@@ -23,10 +54,9 @@ async function callOpenAI(
 	const { default: OpenAI } = await import("openai");
 	const client = new OpenAI({
 		apiKey: process.env.PROVIDER_API_KEY ?? "dummy",
-		baseURL: process.env.PROVIDER_BASE_URL ?? "https://api.groq.com/openai/v1",
+		baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
 	});
-	const model =
-		process.env.PROVIDER_MODEL ?? "meta-llama/llama-4-scout-17b-16e-instruct";
+	const model = process.env.PROVIDER_MODEL ?? MODEL_MAIN;
 
 	const makeRequest = async (withTools: boolean) => {
 		const stream = await client.chat.completions.create({
@@ -60,6 +90,7 @@ async function callOpenAI(
 			}
 			if (delta?.tool_calls) {
 				for (const tc of delta.tool_calls) {
+					// Streaming tool calls arrive in chunks; we must reconstruct the JSON arguments across multiple deltas using the index.
 					if (!rawCalls[tc.index])
 						rawCalls[tc.index] = {
 							id: tc.id,
@@ -86,7 +117,7 @@ async function callOpenAI(
 	};
 
 	try {
-		return await makeRequest(true);
+		return await withRetry(() => makeRequest(true));
 	} catch (err: any) {
 		// Groq rejects the whole request when the model generates a malformed tool call.
 		// Fall back to a plain text call so the turn doesn't die entirely.
@@ -95,7 +126,7 @@ async function callOpenAI(
 			err?.error?.code === "tool_use_failed"
 		) {
 			console.error("[provider] tool_use_failed — retrying without tools");
-			return await makeRequest(false);
+			return await withRetry(() => makeRequest(false));
 		}
 		throw err;
 	}
@@ -116,7 +147,7 @@ export async function callProviderWithModel(
   const { default: OpenAI } = await import("openai");
   const client = new OpenAI({
     apiKey:  process.env.PROVIDER_API_KEY ?? "dummy",
-    baseURL: process.env.PROVIDER_BASE_URL ?? "https://api.groq.com/openai/v1",
+    baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
   });
 
   const makeRequest = async (withTools: boolean) => {
@@ -165,10 +196,10 @@ export async function callProviderWithModel(
   };
 
   try {
-    return await makeRequest(true);
+    return await withRetry(() => makeRequest(true));
   } catch (err: any) {
     if (err?.code === "tool_use_failed" || err?.error?.code === "tool_use_failed") {
-      return await makeRequest(false);
+      return await withRetry(() => makeRequest(false));
     }
     throw err;
   }
@@ -184,7 +215,7 @@ async function callAnthropic(
 ): Promise<LLMResponse> {
 	const { default: Anthropic } = await import("@anthropic-ai/sdk");
 	const client = new Anthropic({ apiKey: process.env.PROVIDER_API_KEY });
-	const model = process.env.PROVIDER_MODEL ?? "claude-haiku-4-5-20251001";
+	const model = process.env.PROVIDER_MODEL ?? MODEL_CLAUDE;
 
 	// Convert OpenAI-style messages to Anthropic format.
 	//
@@ -292,9 +323,9 @@ export async function callLocalModel(
 	const { default: OpenAI } = await import("openai");
 	const client = new OpenAI({
 		apiKey: process.env.LOCAL_MODEL_API_KEY ?? "ollama",
-		baseURL: process.env.LOCAL_MODEL_URL ?? "http://localhost:11434/v1",
+		baseURL: process.env.LOCAL_MODEL_URL ?? LOCAL_MODEL_URL,
 	});
-	const model = process.env.LOCAL_MODEL_NAME ?? "gemma4:e4b";
+	const model = process.env.LOCAL_MODEL_NAME ?? MODEL_LOCAL;
 
 	const resp = await client.chat.completions.create({
 		model,

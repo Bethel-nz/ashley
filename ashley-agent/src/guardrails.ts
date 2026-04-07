@@ -1,4 +1,3 @@
-// ashley-agent/src/guardrails.ts
 //
 // Central env-configurable guardrails. Every runtime limit reads from here.
 // Override in tests by setting process.env before calling getGuardrails().
@@ -26,6 +25,7 @@ function envInt(key: string, fallback: number): number {
 	const v = process.env[key];
 	if (!v) return fallback;
 	const n = parseInt(v, 10);
+	// Intentional fallback: prevents malformed env vars from injecting NaN and crashing downstream logic.
 	return Number.isFinite(n) ? n : fallback;
 }
 

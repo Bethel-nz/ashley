@@ -1,4 +1,3 @@
-// ashley-agent/src/tools/browser.ts
 //
 // PinchTab-based browser tool.
 // PinchTab runs as a local daemon at localhost:9867.
@@ -10,11 +9,12 @@
 // Requires: pinchtab installed and running (ashley-core starts it on boot).
 
 import OpenAI from "openai";
+import { GROQ_RESPONSES_URL, MODEL_JUDGE } from "../constants";
 
-export const BROWSER_TASK_MODEL        = "openai/gpt-oss-120b";
-const PINCHTAB_BASE                    = "http://127.0.0.1:9867";
-const PINCHTAB_MCP_URL                 = `${PINCHTAB_BASE}/mcp`;
-export const BROWSER_RESPONSES_BASE_URL = "https://api.groq.com/api/openai/v1";
+export const BROWSER_TASK_MODEL         = MODEL_JUDGE;
+const PINCHTAB_BASE                     = "http://127.0.0.1:9867";
+const PINCHTAB_MCP_URL                  = `${PINCHTAB_BASE}/mcp`;
+export const BROWSER_RESPONSES_BASE_URL = GROQ_RESPONSES_URL;
 
 function pinchtabHeaders(): Record<string, string> {
   const token = process.env.PINCHTAB_TOKEN;
@@ -37,19 +37,17 @@ async function ensureAshleyInstance(headless: boolean): Promise<string | null> {
   try {
     const headers = pinchtabHeaders();
 
-    // Get ashley profile id
     const profiles = await fetch(`${PINCHTAB_BASE}/profiles`, { headers }).then(r => r.json());
     const profile  = profiles.find((p: any) => p.name === "ashley");
     if (!profile) return null;
 
-    // Check for existing running instance on this profile
     const instances = await fetch(`${PINCHTAB_BASE}/instances`, { headers }).then(r => r.json());
     const existing  = (instances as any[]).find((i: any) =>
       i.profileId === profile.id && i.status === "running"
     );
     if (existing) return existing.id;
 
-    // Start a new one
+    // Side-effect: spins up a persistent local Chrome daemon profile if one isn't already running.
     const started = await fetch(`${PINCHTAB_BASE}/instances/start`, {
       method:  "POST",
       headers,

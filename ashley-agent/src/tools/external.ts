@@ -1,4 +1,3 @@
-// ashley-agent/src/tools/external.ts
 //
 // Lightweight wrappers around HTTP MCP servers via Groq Responses API.
 // Each function spins up a single-turn Responses call with the target
@@ -7,10 +6,8 @@
 // Model choice: gpt-oss-20b (fast, cheap) — these are focused single-purpose calls.
 
 import OpenAI from "openai";
+import { GROQ_RESPONSES_URL, MODEL_TOOL } from "../constants";
 import type { ToolRegistry } from "./registry";
-
-const RESPONSES_BASE_URL = "https://api.groq.com/api/openai/v1";
-const MODEL              = "openai/gpt-oss-20b";
 
 const PAPER_SEARCH_MCP_URL = "https://paper-search-mcp-openai-v2--titansneaker.run.tools";
 const WEATHER_MCP_URL      = "https://mcp_weather_server--isdaniel.run.tools";
@@ -18,7 +15,7 @@ const WEATHER_MCP_URL      = "https://mcp_weather_server--isdaniel.run.tools";
 function responsesClient(): OpenAI {
   return new OpenAI({
     apiKey:  process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY ?? "dummy",
-    baseURL: RESPONSES_BASE_URL,
+    baseURL: GROQ_RESPONSES_URL,
   });
 }
 
@@ -29,7 +26,7 @@ async function callMcp(
 ): Promise<string> {
   const client   = responsesClient();
   const response = await (client.responses.create as any)({
-    model:  MODEL,
+    model:  MODEL_TOOL,
     input,
     tools: [{
       type:             "mcp",
