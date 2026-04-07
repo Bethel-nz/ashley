@@ -74,6 +74,35 @@ pub enum Request {
         scope: String,
         top_k: u8,
     },
+    /// Scan safe filesystem zones and rebuild the shadow index.
+    IndexFilesystem {
+        force: bool,
+    },
+    /// Search the shadow index for files matching `query` in their name.
+    FindFile {
+        query: String,
+        top_k: u8,
+    },
+    /// Read a file (must be inside a safe zone). Returns up to `max_lines` lines.
+    ReadFile {
+        path:      String,
+        max_lines: Option<u32>,
+    },
+    /// Snapshot the current file, write `content`, record the edit.
+    WriteFile {
+        path:       String,
+        content:    String,
+        summary:    Option<String>,
+        session_id: Option<String>,
+    },
+    /// List recent file edits, newest first.
+    ListEdits {
+        limit: u8,
+    },
+    /// Restore a file to its pre-edit state using the stored backup.
+    RevertEdit {
+        edit_id: String,
+    },
     /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
     IngestDocument {
         path:  String,

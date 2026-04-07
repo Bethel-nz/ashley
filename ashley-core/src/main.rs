@@ -4,6 +4,7 @@ mod memory;
 mod worker;
 mod vision;
 mod fs;
+mod browser;
 pub mod debug;
 
 use anyhow::Result;
@@ -132,6 +133,13 @@ async fn main() -> Result<()> {
     workers.enqueue(Job::new("summarize_turns").with_timeout(120)).await?;
     workers.enqueue(Job::new("run_hooks").with_timeout(30)).await?;
     workers.start().await?;
+
+    // Ensure PinchTab daemon is running and Ashley's profile exists.
+    tokio::spawn(async move {
+        if let Err(e) = crate::browser::ensure_pinchtab_ready().await {
+            eprintln!("[pinchtab] startup check failed (non-fatal): {e}");
+        }
+    });
 
     // Start IPC socket server (blocks until process exits)
     ipc::start_server(&socket_path, state).await?;

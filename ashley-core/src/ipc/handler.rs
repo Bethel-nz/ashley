@@ -10,6 +10,12 @@ use crate::memory::{
     reminders::create_reminder,
     plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, skip_step, patch_step_input, StepDef as PlanStepDef},
 };
+use crate::fs::{
+    db::open_files_db,
+    index::{scan_zone, find_file as fs_find_file},
+    access::read_file_safe,
+    edits::{snapshot_and_write, list_edits, revert_edit as fs_revert_edit},
+};
 use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
 use crate::vision::{capture, window::{self, get_active_app}};
@@ -23,6 +29,7 @@ pub struct AppState {
     /// Write channel to the currently connected client (None when no client connected).
     /// Used by push_event() to send unsolicited frames.
     pub conn_tx:      Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
+    pub data_dir:     String,
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Response {
@@ -206,6 +213,118 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                     crate::dbg!("recall_scoped:err", "{e}");
                     Response::err(e.to_string())
                 }
+            }
+        }
+
+        Request::IndexFilesystem { force: _ } => {
+            crate::dbg!("index_filesystem", "scanning safe zones");
+            let conn = match open_files_db(&state.data_dir) {
+                Ok(c) => c,
+                Err(e) => return Response::err(e.to_string()),
+            };
+            let home = std::env::var("HOME").unwrap_or_default();
+            let zones = [
+                ("dev",       format!("{}/dev",       home)),
+                ("documents", format!("{}/Documents", home)),
+                ("downloads", format!("{}/Downloads", home)),
+                ("music",     format!("{}/Music",     home)),
+            ];
+            let mut total = 0usize;
+            for (zone_name, zone_path) in &zones {
+                match scan_zone(&conn, zone_name, zone_path) {
+                    Ok(n)  => total += n,
+                    Err(e) => eprintln!("[fs] scan_zone {zone_name} error: {e}"),
+                }
+            }
+            crate::dbg!("index_filesystem:ok", "total={}", total);
+            Response::ok(serde_json::json!({ "indexed": total }))
+        }
+
+        Request::FindFile { query, top_k } => {
+            crate::dbg!("find_file", "query={:?} top_k={}", query, top_k);
+            let conn = match open_files_db(&state.data_dir) {
+                Ok(c) => c,
+                Err(e) => return Response::err(e.to_string()),
+            };
+            match fs_find_file(&conn, &query, top_k as usize) {
+                Ok(files) => {
+                    crate::dbg!("find_file:ok", "results={}", files.len());
+                    Response::ok(serde_json::to_value(files).unwrap())
+                }
+                Err(e) => {
+                    crate::dbg!("find_file:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::ReadFile { path, max_lines } => {
+            crate::dbg!("read_file", "path={:?} max_lines={:?}", path, max_lines);
+            match read_file_safe(&path, max_lines.map(|n| n as usize)) {
+                Ok(result) => {
+                    crate::dbg!("read_file:ok", "lines={}/{}", result.shown_lines, result.total_lines);
+                    Response::ok(serde_json::to_value(result).unwrap())
+                }
+                Err(e) => {
+                    crate::dbg!("read_file:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::WriteFile { path, content, summary, session_id } => {
+            crate::dbg!("write_file", "path={:?}", path);
+            // Jail check before writing
+            if !crate::fs::access::is_jailed(std::path::Path::new(&path)) {
+                return Response::err(format!(
+                    "Access denied: {} is outside the mapped workspace.", path
+                ));
+            }
+            let conn = match open_files_db(&state.data_dir) {
+                Ok(c) => c,
+                Err(e) => return Response::err(e.to_string()),
+            };
+            let edits_dir = format!("{}/edits", state.data_dir);
+            match snapshot_and_write(
+                &conn,
+                &edits_dir,
+                &path,
+                &content,
+                summary.as_deref(),
+                session_id.as_deref(),
+            ) {
+                Ok(edit_id) => {
+                    crate::dbg!("write_file:ok", "edit_id={}", edit_id);
+                    Response::ok(serde_json::json!({ "edit_id": edit_id, "path": path }))
+                }
+                Err(e) => {
+                    crate::dbg!("write_file:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::ListEdits { limit } => {
+            crate::dbg!("list_edits", "limit={}", limit);
+            let conn = match open_files_db(&state.data_dir) {
+                Ok(c) => c,
+                Err(e) => return Response::err(e.to_string()),
+            };
+            match list_edits(&conn, limit as usize) {
+                Ok(records) => Response::ok(serde_json::to_value(records).unwrap()),
+                Err(e)      => Response::err(e.to_string()),
+            }
+        }
+
+        Request::RevertEdit { edit_id } => {
+            crate::dbg!("revert_edit", "edit_id={:?}", edit_id);
+            let conn = match open_files_db(&state.data_dir) {
+                Ok(c) => c,
+                Err(e) => return Response::err(e.to_string()),
+            };
+            match fs_revert_edit(&conn, &edit_id) {
+                Ok(_)  => Response::ok(serde_json::json!({ "reverted": edit_id })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
