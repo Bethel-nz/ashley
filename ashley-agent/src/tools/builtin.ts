@@ -6,6 +6,8 @@ import type { ToolRegistry } from "./registry";
 import { registerWikiTools } from "./wiki";
 import { registerResearchTools } from "./research";
 import { callBrowserTask } from "./browser";
+import { registerFilesystemTools } from "./filesystem";
+import { registerExternalTools } from "./external";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
@@ -14,6 +16,8 @@ export function registerBuiltins(
 ): void {
 	registerWikiTools(registry);
 	registerResearchTools(registry);
+	registerFilesystemTools(registry, bridge);
+	registerExternalTools(registry);
 	registry.register({
 		name: "get_date_time",
 		description:
@@ -467,21 +471,47 @@ export function registerBuiltins(
 	registry.register({
 		name: "browser_task",
 		description:
-			"Autonomously browse the web to complete a task using real browser sessions. " +
+			"Autonomously browse the web to complete a task using a real local browser (Stagehand + Playwright). " +
+			"Opens a visible Chrome window by default so the user can watch and intervene. " +
 			"Can navigate URLs, click buttons, fill forms, and extract live page data. " +
 			"Use for: 'check my GitHub notifications', 'look up the price of X on Y site', " +
 			"'book a restaurant on OpenTable', 'fill in this online form'. " +
+			"Pass credentials in `variables` — they are never sent to the LLM. " +
 			"Unlike research_task (broad multi-source research), browser_task interacts with " +
-			"specific pages and can take real actions. " +
-			"Requires BROWSER_USE_API_KEY to be set. Requires user approval before running.",
+			"specific pages and can take real actions. Requires user approval before running.",
 		input_schema: {
 			type: "object",
 			properties: {
 				task: {
 					type: "string",
 					description:
-						"Plain English description of what to do — e.g. 'Check GitHub notifications' " +
-						"or 'Find the current NVDA stock price on Yahoo Finance'",
+						"Plain English description of what to do. Reference sensitive values with " +
+						"%varName% placeholders — e.g. 'Log into github.com with password %password%'",
+				},
+				headless: {
+					type: "boolean",
+					description:
+						"Run without a visible browser window. Default false — browser opens so user can watch. " +
+						"Set true only for silent background lookups.",
+				},
+				max_steps: {
+					type: "number",
+					description: "Max agent steps before stopping. Default 20. Increase for complex multi-page workflows.",
+				},
+				variables: {
+					type: "object",
+					description:
+						"Sensitive values to inject at runtime — NEVER sent to the LLM. " +
+						"Keys are the %placeholder% names used in the task string. " +
+						"Values are objects with `value` (required) and optional `description`.",
+					additionalProperties: {
+						type: "object",
+						properties: {
+							value:       { type: "string" },
+							description: { type: "string" },
+						},
+						required: ["value"],
+					},
 				},
 			},
 			required: ["task"],
@@ -489,8 +519,16 @@ export function registerBuiltins(
 		requiresApproval: true,
 		execute: async (input) => {
 			try {
-				const result = await callBrowserTask(input.task as string);
-				return { result: result.text, model: result.model };
+				const result = await callBrowserTask(input.task as string, {
+					headless:  (input.headless  as boolean | undefined) ?? false,
+					maxSteps:  (input.max_steps as number  | undefined) ?? 20,
+					variables: (input.variables as Record<string, any> | undefined) ?? {},
+				});
+				return {
+					result:  result.text,
+					success: result.success,
+					model:   result.model,
+				};
 			} catch (err: any) {
 				return { error: err?.message ?? String(err) };
 			}

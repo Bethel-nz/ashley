@@ -46,6 +46,7 @@ async function runScout(
 	topic: string,
 	angle: string,
 	question: string,
+	url?: string,
 ): Promise<ScoutResult> {
 	const client = makeGroqClient();
 
@@ -55,6 +56,7 @@ async function runScout(
 			{
 				role: "system",
 				content:
+					(url ? `Start by navigating to this URL: ${url}\n\n` : "") +
 					`You are a research scout. Focus your search on: ${angle}.\n` +
 					`Topic: ${topic}\n` +
 					`Question: ${question}\n\n` +
@@ -154,6 +156,12 @@ export function registerResearchTools(registry: ToolRegistry): void {
 					enum: ["quick", "deep"],
 					description: "quick = 2 scouts (~20s), deep = 4 scouts (~40s)",
 				},
+				url: {
+					type: "string",
+					description:
+						"Optional starting URL. When provided, scouts navigate here before researching. " +
+						"Use for targeted research on a specific page (e.g. a GitHub repo, a docs page).",
+				},
 			},
 			required: ["topic", "question", "depth"],
 		},
@@ -162,13 +170,14 @@ export function registerResearchTools(registry: ToolRegistry): void {
 			const topic = input.topic as string;
 			const question = input.question as string;
 			const depth = (input.depth as string) ?? "quick";
+			const url = input.url as string | undefined;
 			const n = depth === "deep" ? 4 : 2;
 			const slug = topicSlug(topic);
 			const angles = defaultAngles(n);
 
 			// All scouts run in parallel — each gets its own browser sessions
 			const results = await Promise.all(
-				angles.map((angle) => runScout(topic, angle, question)),
+				angles.map((angle) => runScout(topic, angle, question, url)),
 			);
 
 			// Persist each scout's findings to wiki/{slug}/scout-{n}-{ts}.md
