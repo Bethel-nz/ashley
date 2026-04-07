@@ -3,6 +3,7 @@ mod ipc;
 mod memory;
 mod worker;
 mod vision;
+mod fs;
 pub mod debug;
 
 use anyhow::Result;
@@ -55,6 +56,7 @@ async fn main() -> Result<()> {
         memvid:       Arc::clone(&memvid),
         watch_active: crate::vision::watcher::make_watch_flag(),
         conn_tx:      Mutex::new(None),
+        data_dir:     data_dir.clone(),
     });
 
     // Aurora WorkerSystem — durable job queue with persistence + retry
