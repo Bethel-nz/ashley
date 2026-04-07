@@ -1,30 +1,90 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock, beforeEach } from "bun:test";
+import { callBrowserTask, BROWSER_TASK_MODEL, BROWSER_RESPONSES_BASE_URL } from "../tools/browser";
 
-describe("callBrowserTask", () => {
-  it("throws when BROWSER_USE_API_KEY is not set", async () => {
-    const saved = process.env.BROWSER_USE_API_KEY;
-    delete process.env.BROWSER_USE_API_KEY;
+// Mock the global fetch for PinchTab API calls
+const mockFetch = mock(async (url: string, options?: any) => {
+  if (url.endsWith("/profiles")) {
+    return { json: async () => [{ id: "p1", name: "ashley" }] };
+  }
+  if (url.endsWith("/instances")) {
+    return { json: async () => [] }; // No running instances
+  }
+  if (url.endsWith("/instances/start")) {
+    return { json: async () => ({ id: "inst-123" }) };
+  }
+  return { json: async () => ({}) };
+});
 
-    // Re-import to get fresh module (Bun caches modules, so isolation matters)
-    const mod = await import("../tools/browser?test-no-key=" + Date.now());
-    await expect(mod.callBrowserTask("test task")).rejects.toThrow(
-      "BROWSER_USE_API_KEY",
-    );
+(globalThis as any).fetch = mockFetch;
 
-    if (saved !== undefined) process.env.BROWSER_USE_API_KEY = saved;
+// Mock OpenAI
+const mockCreateResponse = mock(async (params: any) => {
+  return {
+    output_text: `Result for: ${params.input}`,
+  };
+});
+
+mock.module("openai", () => {
+  return {
+    default: class {
+      responses = {
+        create: mockCreateResponse,
+      };
+    },
+  };
+});
+
+describe("callBrowserTask (PinchTab)", () => {
+  beforeEach(() => {
+    mockFetch.mockClear();
+    mockCreateResponse.mockClear();
   });
 
-  it("uses the Responses API base URL (api.groq.com/api/openai/v1)", async () => {
-    // Verify the module exports callBrowserTask and BROWSER_USE_BASE_URL constant
-    const mod = await import("../tools/browser");
-    expect(typeof mod.callBrowserTask).toBe("function");
-    expect(mod.BROWSER_RESPONSES_BASE_URL).toBe(
-      "https://api.groq.com/api/openai/v1",
+  it("ensures an Ashley instance is running and calls Responses API", async () => {
+    const result = await callBrowserTask("Check my email");
+
+    // Verify PinchTab profile lookup
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining("/profiles"),
+      expect.anything(),
+    );
+    // Verify instance start
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining("/instances/start"),
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"mode":"headed"'), // Default
+      })
+    );
+
+    // Verify OpenAI call
+    expect(mockCreateResponse).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: BROWSER_TASK_MODEL,
+        input: "Check my email",
+        instructions: expect.stringContaining("Active instance ID: inst-123"),
+      })
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.text).toBe("Result for: Check my email");
+  });
+
+  it("passes headless mode correctly to PinchTab", async () => {
+    await callBrowserTask("Secret task", { headless: true });
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining("/instances/start"),
+      expect.objectContaining({
+        body: expect.stringContaining('"mode":"headless"'),
+      })
     );
   });
 
-  it("uses openai/gpt-oss-120b as the model", async () => {
-    const mod = await import("../tools/browser");
-    expect(mod.BROWSER_TASK_MODEL).toBe("openai/gpt-oss-120b");
+  it("returns success: false if no output is returned", async () => {
+    mockCreateResponse.mockImplementationOnce(async () => ({}));
+    const result = await callBrowserTask("Empty task");
+    expect(result.success).toBe(false);
+    expect(result.text).toBe("(no output)");
   });
 });

@@ -1,76 +1,102 @@
 // ashley-agent/src/tools/browser.ts
 //
-// Browser Use integration via Groq Responses API + remote MCP.
+// PinchTab-based browser tool.
+// PinchTab runs as a local daemon at localhost:9867.
+// Ashley has her own isolated Chrome profile ("ashley").
 //
-// Uses openai@6.33.0 client.responses.create — this is the Responses API,
-// NOT Chat Completions. Key differences:
-//   - Base URL: https://api.groq.com/api/openai/v1  (note /api/openai/v1)
-//   - Call:     client.responses.create({ input, instructions, tools })
-//   - Result:   response.output_text  (not choices[0].message.content)
+// Uses Groq Responses API + PinchTab's MCP server so the model
+// drives the browser via 15 native tools (navigate, snapshot, action, etc.)
 //
-// The Browser Use MCP server provides tools for autonomous browsing:
-// navigate_to_url, interact_with_page, extract_data, browser_task, etc.
-//
-// Requires:
-//   BROWSER_USE_API_KEY  — from browser-use.com
-//   PROVIDER_API_KEY     — your Groq API key (same as for chat)
+// Requires: pinchtab installed and running (ashley-core starts it on boot).
 
 import OpenAI from "openai";
 
-export const BROWSER_TASK_MODEL       = "openai/gpt-oss-120b";
+export const BROWSER_TASK_MODEL        = "openai/gpt-oss-120b";
+const PINCHTAB_BASE                    = "http://127.0.0.1:9867";
+const PINCHTAB_MCP_URL                 = `${PINCHTAB_BASE}/mcp`;
 export const BROWSER_RESPONSES_BASE_URL = "https://api.groq.com/api/openai/v1";
-const BROWSER_USE_MCP_URL             = "https://api.browser-use.com/mcp/";
+
+function pinchtabHeaders(): Record<string, string> {
+  const token = process.env.PINCHTAB_TOKEN;
+  return token
+    ? { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" }
+    : { "Content-Type": "application/json" };
+}
 
 export interface BrowserTaskResult {
-  /** The model's final synthesised answer after completing the browser task. */
-  text:  string;
-  model: string;
+  text:    string;
+  model:   string;
+  success: boolean;
 }
 
 /**
- * Run an autonomous browser task via Browser Use + Groq Responses API.
- *
- * @param task  Plain English task description — e.g. "Check my GitHub notifications"
- *              or "What is the current price of NVDA on Yahoo Finance?"
+ * Ensure an instance is running for Ashley's profile.
+ * Returns the instanceId, or null if PinchTab is unreachable.
  */
-export async function callBrowserTask(task: string): Promise<BrowserTaskResult> {
-  const browserUseKey = process.env.BROWSER_USE_API_KEY;
-  if (!browserUseKey) {
-    throw new Error(
-      "BROWSER_USE_API_KEY is not set. Get a key at browser-use.com and add it to your env.",
+async function ensureAshleyInstance(headless: boolean): Promise<string | null> {
+  try {
+    const headers = pinchtabHeaders();
+
+    // Get ashley profile id
+    const profiles = await fetch(`${PINCHTAB_BASE}/profiles`, { headers }).then(r => r.json());
+    const profile  = profiles.find((p: any) => p.name === "ashley");
+    if (!profile) return null;
+
+    // Check for existing running instance on this profile
+    const instances = await fetch(`${PINCHTAB_BASE}/instances`, { headers }).then(r => r.json());
+    const existing  = (instances as any[]).find((i: any) =>
+      i.profileId === profile.id && i.status === "running"
     );
+    if (existing) return existing.id;
+
+    // Start a new one
+    const started = await fetch(`${PINCHTAB_BASE}/instances/start`, {
+      method:  "POST",
+      headers,
+      body:    JSON.stringify({ profileId: profile.id, mode: headless ? "headless" : "headed" }),
+    }).then(r => r.json());
+
+    return started.id ?? null;
+  } catch {
+    return null;
   }
+}
+
+export async function callBrowserTask(
+  task:     string,
+  options:  { headless?: boolean; maxSteps?: number; variables?: Record<string, any> } = {},
+): Promise<BrowserTaskResult> {
+  const { headless = false, maxSteps = 20 } = options;
+
+  const instanceId = await ensureAshleyInstance(headless);
 
   const apiKey = process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY;
+  const client  = new OpenAI({ apiKey: apiKey ?? "dummy", baseURL: BROWSER_RESPONSES_BASE_URL });
 
-  const client = new OpenAI({
-    apiKey:  apiKey ?? "dummy",
-    baseURL: BROWSER_RESPONSES_BASE_URL,
-  });
+  const instructions =
+    `You control Ashley's personal Chrome browser via PinchTab tools.\n` +
+    `Ashley's browser profile is already authenticated for sites she uses regularly.\n` +
+    `Use pinchtab__snapshot to see the page before acting. Use stable element refs (e.g. e5) — not coordinates.\n` +
+    (instanceId ? `Active instance ID: ${instanceId}\n` : "") +
+    `Complete the task accurately. If login or credentials are needed and unavailable, report clearly.`;
 
-  const response = await client.responses.create({
+  const response = await (client.responses.create as any)({
     model:        BROWSER_TASK_MODEL,
     input:        task,
-    instructions:
-      "Use Browser Use tools to complete the task accurately. " +
-      "Navigate real websites, interact with page elements, and extract up-to-date information. " +
-      "Keep actions focused — avoid unnecessary page navigation. " +
-      "If a task requires login or personal credentials, stop and report that clearly.",
-    tools: [
-      {
-        type:             "mcp",
-        server_label:     "browseruse",
-        server_url:       BROWSER_USE_MCP_URL,
-        require_approval: "never",
-        headers:          { "X-Browser-Use-API-Key": browserUseKey },
-      } as any,
-    ],
+    instructions,
+    tools: [{
+      type:             "mcp",
+      server_label:     "pinchtab",
+      server_url:       PINCHTAB_MCP_URL,
+      require_approval: "never",
+    }],
     temperature: 0.3,
     top_p:       0.8,
-  } as any);
+  });
 
+  const outputText = (response as any).output_text;
   return {
-    text:  (response as any).output_text ?? "(browser task returned no output)",
-    model: BROWSER_TASK_MODEL,
-  };
-}
+    text:    outputText ?? "(no output)",
+    model:   BROWSER_TASK_MODEL,
+    success: !!outputText
+  };}

@@ -171,19 +171,46 @@ export class AgentLoop {
 			llmResp = await callLLM(systemPrompt, messages, tools, onToken);
 		}
 
-		// 5. REFLECT — check final response for fact contradictions before sending
+		// 5. REFLECT — verify personal claims via the gpt-oss-120b judge before responding
 		if (g.reflectiveEnabled && llmResp.text) {
-			const check = await this.reflective.check(llmResp.text);
-			if (!check.ok && !check.divergenceCapped && check.correctionHint) {
-				dbg("reflective:correction", check);
-				// Inject correction hint and regenerate once
-				messages.push({ role: "assistant", content: llmResp.text });
-				messages.push({
-					role: "user",
-					content: `[Internal correction note — do not mention this to the user]: ${check.correctionHint}. Please revise your response.`,
-				});
-				const revised = await callLLM(systemPrompt, messages, [], onToken);
-				if (revised.text) llmResp = revised;
+			const report = await this.reflective.check(llmResp.text);
+			dbg("reflective:report", {
+				claims:          report.claims.length,
+				skipped:         report.skipped,
+				divergenceCapped: report.divergenceCapped,
+			});
+
+			if (report.revised_draft) {
+				// Judge provided a pre-corrected draft — use it directly
+				llmResp = { ...llmResp, text: report.revised_draft };
+			} else if (!report.skipped && !report.divergenceCapped && report.claims.length > 0) {
+				const issues = report.claims.filter(
+					(c) => c.status === "invented" || c.status === "contradicted",
+				);
+
+				if (issues.length > 0) {
+					const lines = issues.map((c) => {
+						if (c.status === "invented") {
+							return `- "${c.claim}" — NOT IN MEMORY. Remove it or hedge: "I'm not sure about..."`;
+						}
+						return (
+							`- "${c.claim}" — WRONG: ${c.db_evidence ?? "DB disagrees"}. ` +
+							`Fix: ${c.correction ?? "use the correct DB value"}`
+						);
+					});
+
+					const correctionMsg =
+						`[INTERNAL FACT-CHECK — do not mention this to the user]\n` +
+						`The following claims in your last response need fixing:\n` +
+						lines.join("\n") +
+						`\n\nRevise your response to address only these issues. Change nothing else.`;
+
+					dbg("reflective:correction", { issues: issues.length });
+					messages.push({ role: "assistant", content: llmResp.text });
+					messages.push({ role: "user", content: correctionMsg });
+					const revised = await callLLM(systemPrompt, messages, [], onToken);
+					if (revised.text) llmResp = revised;
+				}
 			}
 		}
 

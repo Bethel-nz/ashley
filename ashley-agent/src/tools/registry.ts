@@ -18,6 +18,10 @@ export class ToolRegistry {
 		this.tools.set(def.name, def);
 	}
 
+	get(name: string): ToolDefinition | undefined {
+		return this.tools.get(name);
+	}
+
 	toTools(): OpenAITool[] {
 		return [...this.tools.values()].map((t) => ({
 			name: t.name,
