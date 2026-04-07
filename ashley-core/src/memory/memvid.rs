@@ -2,8 +2,7 @@ use anyhow::Result;
 use memvid_core::{Memvid, PutOptions, SearchRequest, AdaptiveConfig, find_adaptive_cutoff};
 
 pub struct MemvidStore {
-    mem:  Memvid,
-    path: String,
+    mem: Memvid,
 }
 
 pub struct EpisodicHit {
@@ -28,7 +27,7 @@ impl MemvidStore {
             eprintln!("[memvid] vec model unavailable — falling back to lex-only: {e}");
         }
 
-        Ok(Self { mem, path: path.to_string() })
+        Ok(Self { mem })
     }
 
     /// Store a raw conversation turn (both sides) immediately when a turn is appended.
@@ -55,6 +54,7 @@ impl MemvidStore {
     /// Store a consolidated summary frame (written by the summarizer worker).
     pub fn put_frame(&mut self, summary: &str, session_id: &str, timestamp: &str) -> Result<()> {
         let opts = PutOptions::builder()
+            .uri(format!("mv2://summaries/{}", session_id))
             .tag("type",       "summary")
             .tag("session_id", session_id)
             .tag("timestamp",  timestamp)
@@ -73,12 +73,6 @@ impl MemvidStore {
     /// Used by the `recall_full` IPC op for long-context retrieval.
     pub fn search_raw(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
         self.do_search(query, top_k, Some("raw"), None)
-    }
-
-    /// Search restricted to summary frames only (compact, consolidated episodes).
-    #[allow(dead_code)]
-    pub fn search_summaries(&mut self, query: &str, top_k: usize) -> Result<Vec<EpisodicHit>> {
-        self.do_search(query, top_k, Some("summary"), None)
     }
 
     /// Search restricted to frames whose URI starts with `scope`.
@@ -326,10 +320,6 @@ impl MemvidStore {
         Ok(frame_id)
     }
 
-    #[allow(dead_code)]
-    pub fn path(&self) -> &str {
-        &self.path
-    }
 }
 
 #[cfg(test)]
@@ -531,6 +521,22 @@ mod tests {
                 !h.text.contains("what does the manual say"),
                 "conversation frame must not appear in documents scope"
             );
+        }
+    }
+
+    #[test]
+    fn test_search_scoped_finds_only_summaries() {
+        let dir  = tempdir().unwrap();
+        let path = dir.path().join("test.mv2").to_str().unwrap().to_string();
+
+        let mut store = MemvidStore::open_or_create(&path).unwrap();
+        store.put_frame("Summary: we finalized the auth design", "s1", "2026-04-06T10:00:00Z").unwrap();
+        store.put_raw_turn("what did we decide about auth", "We finalized the design", "s1", "2026-04-06T10:01:00Z").unwrap();
+
+        let hits = store.search_scoped("auth design", 5, "mv2://summaries/").unwrap();
+        assert!(!hits.is_empty(), "should find the summary frame");
+        for h in &hits {
+            assert_eq!(h.frame_type, "summary", "only summary frames should appear in summaries scope");
         }
     }
 

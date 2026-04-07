@@ -3,7 +3,6 @@ use anyhow::Result;
 use aurora_db::Aurora;
 use serde::{Deserialize, Serialize};
 
-#[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Turn {
     pub id: String,

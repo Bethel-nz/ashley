@@ -8,7 +8,6 @@ use anyhow::Result;
 use aurora_db::Aurora;
 use serde::Deserialize;
 
-#[allow(dead_code)]
 pub struct RawTurn {
     pub user: String,
     pub ashley: String,
@@ -20,7 +19,6 @@ pub struct SummaryResponse {
     pub facts: Vec<ExtractedFact>,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize)]
 pub struct ExtractedFact {
     pub key: String,
@@ -50,7 +48,6 @@ Conversation:
     )
 }
 
-#[allow(dead_code)]
 pub async fn run_once(
     db: &Aurora,
     memvid: &mut MemvidStore,
