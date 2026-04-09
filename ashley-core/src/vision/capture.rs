@@ -1,7 +1,7 @@
 // ashley-core/src/vision/capture.rs
 use anyhow::Result;
 use xcap::{Monitor, Window};
-use xcap::image::{DynamicImage, ImageFormat, imageops::FilterType};
+use xcap::image::{DynamicImage, ImageFormat, imageops::FilterType, codecs::jpeg::JpegEncoder};
 use std::io::Cursor;
 
 /// Full-res PNG for CLIP embedding + Memvid storage.
@@ -30,10 +30,10 @@ fn active_monitor() -> Result<Monitor> {
         .ok_or_else(|| anyhow::anyhow!("no monitors found"))
 }
 
-/// Scale down to ≤1280px wide while preserving aspect ratio.
-/// Images already ≤1280px wide are returned unchanged.
+/// Scale down to ≤1920px wide while preserving aspect ratio.
+/// Images already ≤1920px wide are returned unchanged.
 pub fn resize_for_vision(img: DynamicImage) -> DynamicImage {
-    const MAX_W: u32 = 1280;
+    const MAX_W: u32 = 1920;
     if img.width() <= MAX_W {
         return img;
     }
@@ -58,11 +58,12 @@ pub fn capture_active_screen() -> Result<CaptureResult> {
         .write_to(&mut Cursor::new(&mut full_png), ImageFormat::Png)
         .map_err(|e| anyhow::anyhow!("PNG encode: {e}"))?;
 
-    // Resized JPEG for Groq (Retina → 1280px wide, ~0.3–0.8 MB)
+    // Resized high-quality JPEG for vision LLM (quality 92, ≤1920px wide)
     let resized = resize_for_vision(dyn_img);
     let mut vision_jpeg = Vec::new();
-    resized
-        .write_to(&mut Cursor::new(&mut vision_jpeg), ImageFormat::Jpeg)
+    let mut cursor = Cursor::new(&mut vision_jpeg);
+    let mut encoder = JpegEncoder::new_with_quality(&mut cursor, 92);
+    encoder.encode_image(&resized)
         .map_err(|e| anyhow::anyhow!("JPEG encode: {e}"))?;
 
     Ok(CaptureResult { full_png, vision_jpeg })

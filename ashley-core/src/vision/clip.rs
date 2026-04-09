@@ -72,6 +72,18 @@ fn get_model() -> Result<&'static ClipModel> {
     CLIP.get().ok_or_else(|| anyhow::anyhow!("CLIP OnceLock race"))
 }
 
+/// Eagerly load the CLIP model into the `OnceLock` at startup.
+/// No-op if already loaded. Runs the blocking ONNX init on a thread-pool thread
+/// so it doesn't stall the async runtime.
+pub async fn preload() {
+    tokio::task::spawn_blocking(|| match get_model() {
+        Ok(_)  => eprintln!("[vision:clip] CLIP model ready"),
+        Err(e) => eprintln!("[vision:clip] preload failed (non-fatal): {e}"),
+    })
+    .await
+    .ok();
+}
+
 /// Encode PNG (or any image format) bytes into a CLIP embedding vector.
 /// Returns an error if the CLIP model files are not present — callers should
 /// treat this as a non-fatal degradation (lex/BM25 still works).

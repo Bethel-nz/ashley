@@ -30,24 +30,24 @@ function jitteredDelay(baseMin: number, jitterMin: number): number {
 }
 
 export class IdleEngine {
-  private lastUserActivityAt     = Date.now();
+  private lastUserActivityAt = Date.now();
   private pendingInitiation: { sentAt: number } | null = null;
-  private timer: ReturnType<typeof setTimeout> | null  = null;
-  private running                = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
   private consecutiveUnresponded = 0;
-  private lastActivityIdx        = -1;
+  private lastActivityIdx = -1;
 
   constructor(
-    private bridge:  AshleyBridge,
-    private onIdle:  (initiative: string) => Promise<void>,
+    private bridge: AshleyBridge,
+    private onIdle: (initiative: string) => Promise<void>,
   ) {}
 
   /** Call this every time the user sends a message. */
   noteUserActivity() {
-    this.lastUserActivityAt     = Date.now();
+    this.lastUserActivityAt = Date.now();
     // Clears the cooldown block so Ashley can immediately be proactive again if the user just spoke.
-    this.pendingInitiation      = null;
-    this.consecutiveUnresponded = 0;   // reset back-off counter
+    this.pendingInitiation = null;
+    this.consecutiveUnresponded = 0; // reset back-off counter
     this.reschedule();
   }
 
@@ -64,14 +64,17 @@ export class IdleEngine {
   private reschedule() {
     if (!this.running) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.check(), jitteredDelay(IDLE_BASE_MIN, IDLE_JITTER_MIN));
+    this.timer = setTimeout(
+      () => this.check(),
+      jitteredDelay(IDLE_BASE_MIN, IDLE_JITTER_MIN),
+    );
   }
 
   private async check() {
     if (!this.running) return;
 
-    const now        = Date.now();
-    const idleMs     = now - this.lastUserActivityAt;
+    const now = Date.now();
+    const idleMs = now - this.lastUserActivityAt;
     const baseIdleMs = IDLE_BASE_MIN * 60 * 1000;
 
     // If there's a pending self-initiated message still within cooldown, skip.
@@ -101,7 +104,7 @@ export class IdleEngine {
 
     // Generate a proactive initiative and fire it.
     try {
-      const context    = await this.fetchContext();
+      const context = await this.fetchContext();
       const initiative = await this.generateInitiative(context);
 
       this.pendingInitiation = { sentAt: Date.now() };
@@ -116,19 +119,27 @@ export class IdleEngine {
 
   private async fetchContext(): Promise<string> {
     try {
-      const turnsResp = await this.bridge.send<any[]>({ op: "fetch_recent_turns", n: 3 });
+      const turnsResp = await this.bridge.send<any[]>({
+        op: "fetch_recent_turns",
+        n: 3,
+      });
       const turns = turnsResp.ok ? (turnsResp.data ?? []) : [];
       const turnsText = turns
-        .map((t: any) =>
-          `User: ${t.user_msg?.slice(0, 200)}\nAshley: ${t.ashley_msg?.slice(0, 200)}`
+        .map(
+          (t: any) =>
+            `User: ${t.user_msg?.slice(0, 200)}\nAshley: ${t.ashley_msg?.slice(0, 200)}`,
         )
         .join("\n---\n");
 
-      const goalsResp = await this.bridge.send<any[]>({ op: "list_goals", status: "active" });
+      const goalsResp = await this.bridge.send<any[]>({
+        op: "list_goals",
+        status: "active",
+      });
       const goals = goalsResp.ok ? (goalsResp.data ?? []) : [];
-      const goalsText = goals.length > 0
-        ? `Active Goals:\n${goals.map((g: any) => `- ${g.title} (last updated: ${g.updated_at})`).join("\n")}\n\n`
-        : "";
+      const goalsText =
+        goals.length > 0
+          ? `Active Goals:\n${goals.map((g: any) => `- ${g.title} (last updated: ${g.updated_at})`).join("\n")}\n\n`
+          : "";
 
       return goalsText + "Recent context:\n" + turnsText;
     } catch {

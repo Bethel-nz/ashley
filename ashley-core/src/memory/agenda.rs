@@ -24,7 +24,7 @@ pub async fn get_agenda(db: &Aurora) -> Result<Vec<AgendaItem>> {
     let aql_reminders = r#"
         query {
             reminders(
-                where: { status: { eq: "pending" } }
+                where: { status: { eq: "pending" } },
                 orderBy: { field: "remind_at", direction: ASC }
             ) {
                 _sid title body remind_at

@@ -29,9 +29,15 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 			const status = err?.status ?? err?.response?.status;
 			if (status !== 429) throw err;
 
-			const retryAfter = Number(err?.headers?.["retry-after"] ?? err?.response?.headers?.["retry-after"] ?? 5);
+			const retryAfter = Number(
+				err?.headers?.["retry-after"] ??
+					err?.response?.headers?.["retry-after"] ??
+					5,
+			);
 			const wait = (retryAfter + attempt) * 1000; // small backoff on top
-			process.stderr.write(`[provider] 429 — waiting ${retryAfter}s before retry ${attempt + 1}/${PROVIDER_MAX_RETRIES}\n`);
+			process.stderr.write(
+				`[provider] 429 — waiting ${retryAfter}s before retry ${attempt + 1}/${PROVIDER_MAX_RETRIES}\n`,
+			);
 			await new Promise((r) => setTimeout(r, wait));
 			lastErr = err;
 		}
@@ -59,7 +65,10 @@ async function callOpenAI(
 	const model = process.env.PROVIDER_MODEL ?? MODEL_MAIN;
 
 	const makeRequest = async (withTools: boolean) => {
-		const stream = await client.chat.completions.create({
+		// include_reasoning: false suppresses reasoning tokens (gpt-oss-120b) when tool-calling.
+		// Reasoning + tool_calls in the same chunk can corrupt argument streaming.
+		// Non-reasoning models ignore this field.
+		const params: any = {
 			model,
 			max_tokens: 4096,
 			messages: [{ role: "system", content: systemPrompt }, ...messages],
@@ -74,16 +83,33 @@ async function callOpenAI(
 							},
 						})),
 						parallel_tool_calls: false,
+						include_reasoning: false,
 					}
 				: {}),
 			stream: true,
-		});
+		};
+		const stream = await (client.chat.completions.create(params) as any);
 
 		let text = "";
 		const rawCalls: any[] = [];
+		let thinkingActive = false;
 
 		for await (const chunk of stream) {
-			const delta = chunk.choices[0]?.delta;
+			const delta = chunk.choices[0]?.delta as any;
+			// reasoning_content = thinking tokens (Groq reasoning models, Llama 4, DeepSeek-R1, etc.)
+			// Suppress from output but show a dim indicator while they're flowing.
+			if (delta?.reasoning_content) {
+				if (!thinkingActive) {
+					onToken?.("\x1b[2m[thinking]\x1b[0m ");
+					thinkingActive = true;
+				}
+				continue;
+			}
+			if (thinkingActive) {
+				// Erase the [thinking] indicator before the real response begins
+				onToken?.("\r\x1b[K");
+				thinkingActive = false;
+			}
 			if (delta?.content) {
 				text += delta.content;
 				onToken?.(delta.content);
@@ -139,70 +165,86 @@ async function callOpenAI(
  * need a specific model regardless of PROVIDER_SDK.
  */
 export async function callProviderWithModel(
-  model: string,
-  systemPrompt: string,
-  messages: any[],
-  tools: any[],
+	model: string,
+	systemPrompt: string,
+	messages: any[],
+	tools: any[],
 ): Promise<LLMResponse> {
-  const { default: OpenAI } = await import("openai");
-  const client = new OpenAI({
-    apiKey:  process.env.PROVIDER_API_KEY ?? "dummy",
-    baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
-  });
+	const { default: OpenAI } = await import("openai");
+	const client = new OpenAI({
+		apiKey: process.env.PROVIDER_API_KEY ?? "dummy",
+		baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
+	});
 
-  const makeRequest = async (withTools: boolean) => {
-    const stream = await client.chat.completions.create({
-      model,
-      max_tokens: 8192,
-      messages: [{ role: "system", content: systemPrompt }, ...messages],
-      ...(withTools && tools.length > 0
-        ? {
-            tools: tools.map((t) => ({
-              type: "function",
-              function: {
-                name:        t.name,
-                description: t.description,
-                parameters:  { ...t.input_schema, additionalProperties: false },
-              },
-            })),
-            parallel_tool_calls: false,
-          }
-        : {}),
-      stream: true,
-    });
+	const makeRequest = async (withTools: boolean) => {
+		const params: any = {
+			model,
+			max_tokens: 8192,
+			messages: [{ role: "system", content: systemPrompt }, ...messages],
+			...(withTools && tools.length > 0
+				? {
+						tools: tools.map((t) => ({
+							type: "function",
+							function: {
+								name: t.name,
+								description: t.description,
+								parameters: { ...t.input_schema, additionalProperties: false },
+							},
+						})),
+						parallel_tool_calls: false,
+						include_reasoning: false,
+					}
+				: {}),
+			stream: true,
+		};
+		const stream = await (client.chat.completions.create(params) as any);
 
-    let text = "";
-    const rawCalls: any[] = [];
+		let text = "";
+		const rawCalls: any[] = [];
 
-    for await (const chunk of stream) {
-      const delta = chunk.choices[0]?.delta;
-      if (delta?.content) text += delta.content;
-      if (delta?.tool_calls) {
-        for (const tc of delta.tool_calls) {
-          if (!rawCalls[tc.index])
-            rawCalls[tc.index] = { id: tc.id, name: tc.function?.name, input: "" };
-          if (tc.function?.arguments) rawCalls[tc.index].input += tc.function.arguments;
-        }
-      }
-    }
+		for await (const chunk of stream) {
+			const delta = chunk.choices[0]?.delta as any;
+			// Skip reasoning tokens — background judge doesn't need them surfaced
+			if (delta?.reasoning_content) continue;
+			if (delta?.content) text += delta.content;
+			if (delta?.tool_calls) {
+				for (const tc of delta.tool_calls) {
+					if (!rawCalls[tc.index])
+						rawCalls[tc.index] = {
+							id: tc.id,
+							name: tc.function?.name,
+							input: "",
+						};
+					if (tc.function?.arguments)
+						rawCalls[tc.index].input += tc.function.arguments;
+				}
+			}
+		}
 
-    const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
-      id:    tc.id,
-      name:  tc.name,
-      input: JSON.parse(tc.input || "{}"),
-    }));
+		const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
+			id: tc.id,
+			name: tc.name,
+			input: JSON.parse(tc.input || "{}"),
+		}));
 
-    return { text, toolCalls, stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn" };
-  };
+		return {
+			text,
+			toolCalls,
+			stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
+		};
+	};
 
-  try {
-    return await withRetry(() => makeRequest(true));
-  } catch (err: any) {
-    if (err?.code === "tool_use_failed" || err?.error?.code === "tool_use_failed") {
-      return await withRetry(() => makeRequest(false));
-    }
-    throw err;
-  }
+	try {
+		return await withRetry(() => makeRequest(true));
+	} catch (err: any) {
+		if (
+			err?.code === "tool_use_failed" ||
+			err?.error?.code === "tool_use_failed"
+		) {
+			return await withRetry(() => makeRequest(false));
+		}
+		throw err;
+	}
 }
 
 // ── Anthropic (Claude) ────────────────────────────────────────────────────────

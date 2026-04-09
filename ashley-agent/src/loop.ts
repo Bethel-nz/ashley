@@ -5,6 +5,7 @@ import type { LLMResponse } from "./llm";
 import {
 	buildCoreProfileBlock,
 	buildMemoryBlock,
+	buildPersonalityBlock,
 	buildSystemPrompt,
 	loadSystemPrompt,
 } from "./prompt";
@@ -58,6 +59,8 @@ export class AgentLoop {
 	private basePrompt: string = "";
 	private reflective: ReflectiveModule;
 	private _busy = false;
+	/** Consecutive turns with zero tool calls — escalates to planner at threshold. */
+	private _consecutiveFreeformTurns = 0;
 
 	constructor(private opts: AgentLoopOptions) {
 		this.reflective = new ReflectiveModule(opts.bridge, (sys, msgs, tools) =>
@@ -85,7 +88,10 @@ export class AgentLoop {
 				{ role: "assistant", content: t.ashley_msg },
 			]);
 		}
-		dbg("prompt loaded", { chars: this.basePrompt.length, window_seeded: this.window.length / 2 });
+		dbg("prompt loaded", {
+			chars: this.basePrompt.length,
+			window_seeded: this.window.length / 2,
+		});
 	}
 
 	async turn(userMessage: string, opts: TurnOptions = {}): Promise<string> {
@@ -111,31 +117,48 @@ export class AgentLoop {
 
 		// 1. WAKE — recall episodic context + core profile in parallel.
 		//    Recall is semantic (query-dependent); profile is key-based (always complete).
-		const [recallResp, profileResp, agendaResp] = await Promise.all([
-			bridge.send<{ facts: any[]; episodes: any[] }>({
-				op: "recall",
-				query: userMessage,
-				top_k: 8,
-			}),
-			bridge.send<Array<{ key: string; value: unknown }>>({ op: "get_core_profile" }),
-			bridge.send<any[]>({ op: "get_agenda" }),
-		]);
+		const [recallResp, profileResp, agendaResp, personalityResp] =
+			await Promise.all([
+				bridge.send<{ facts: any[]; episodes: any[] }>({
+					op: "recall",
+					query: userMessage,
+					top_k: 8,
+				}),
+				bridge.send<Array<{ key: string; value: unknown }>>({
+					op: "get_core_profile",
+				}),
+				bridge.send<any[]>({ op: "get_agenda" }),
+				bridge.send<
+					Array<{ trait: string; observation: string; confidence: string }>
+				>({ op: "get_personality_profile" }),
+			]);
 		const recall = recallResp.data ?? { facts: [], episodes: [] };
 		if (agendaResp.ok && agendaResp.data) {
 			(recall as any).agenda = agendaResp.data;
 		}
 		const profileFacts = profileResp.ok ? (profileResp.data ?? []) : [];
+		const personalityObs = personalityResp.ok
+			? (personalityResp.data ?? [])
+			: [];
 		dbg("recall", {
 			episodes: recall.episodes.length,
 			profile_facts: profileFacts.length,
+			personality_traits: personalityObs.length,
 		});
 
 		// 2. BUILD — assemble prompt.
-		//    Profile block is always injected first (guaranteed identity context).
-		//    Memory block contains only episodic context (full budget, no fact duplication).
+		//    Profile block: guaranteed identity context (all facts, always present).
+		//    Personality block: communication calibration (how to talk to the user).
+		//    Memory block: episodic context (full budget, no fact duplication).
 		const profileBlock = buildCoreProfileBlock(profileFacts);
+		const personalityBlock = buildPersonalityBlock(personalityObs);
 		const memoryBlock = buildMemoryBlock(recall as any, LOOP_MEMORY_BUDGET);
-		const systemPrompt = buildSystemPrompt(this.basePrompt, profileBlock, memoryBlock);
+		const systemPrompt = buildSystemPrompt(
+			this.basePrompt,
+			profileBlock,
+			personalityBlock,
+			memoryBlock,
+		);
 		const messages: any[] = [
 			...this.window.map((m) => ({
 				role: m.role,
@@ -156,9 +179,41 @@ export class AgentLoop {
 		// Groq: `parallel_tool_calls: false` keeps LLM to one tool per response.
 		// Anthropic: parallel tool calls are on by default; multiple may arrive per response.
 		// In both cases, received tool calls are dispatched concurrently via Promise.all.
+		//
+		// Freeform escalation: if Ashley has responded twice in a row without using any
+		// tools, she is likely reasoning in circles. Inject a hard directive before the
+		// next LLM call to force escalation to plan_and_run.
 		const tools = registry.toTools();
-		let llmResp = await callLLM(systemPrompt, messages, tools, onToken);
+		if (this._consecutiveFreeformTurns >= 2) {
+			dbg("freeform:escalation_directive", {
+				consecutiveFreeformTurns: this._consecutiveFreeformTurns,
+			});
+			messages.push({
+				role: "user",
+				content:
+					"[SYSTEM: escalation_required]\n" +
+					"You have responded twice in a row without using any tools. " +
+					"This task requires structured reasoning. " +
+					"You MUST call plan_and_run NOW to structure your approach. " +
+					"Do not respond in plain text — call plan_and_run immediately.",
+			});
+		}
+
+		// Buffer the initial LLM call. If no tools are triggered, flush the buffer
+		// to onToken immediately — this is the final response. If tools ARE triggered,
+		// discard the buffer (initial text is an intermediate thought, not the answer)
+		// and only emit the final post-tool response via onToken.
+		let tokenBuffer = "";
+		const bufferingToken = (t: string) => { tokenBuffer += t; };
+
+		let llmResp = await callLLM(systemPrompt, messages, tools, bufferingToken);
 		let iterations = 0;
+		const toolsUsed = new Set<string>();
+
+		if (llmResp.toolCalls.length === 0) {
+			// No tools — this is already the final response. Flush buffer to screen.
+			onToken?.(tokenBuffer);
+		}
 
 		while (llmResp.toolCalls.length > 0) {
 			if (++iterations > g.maxReactTurns) {
@@ -195,6 +250,7 @@ export class AgentLoop {
 
 			const settled = await Promise.all(
 				llmResp.toolCalls.map(async (tc) => {
+					toolsUsed.add(tc.name);
 					let output: any;
 					try {
 						output = await registry.dispatch(
@@ -218,22 +274,96 @@ export class AgentLoop {
 				});
 			}
 
-			llmResp = await callLLM(systemPrompt, messages, tools, onToken);
+			// Silent — no onToken. Only the final post-loop response is shown.
+			llmResp = await callLLM(systemPrompt, messages, tools);
 		}
 
-		// 5. REFLECT — verify personal claims before responding
-		if (g.reflectiveEnabled && llmResp.text) {
+		// 4b. ENFORCE evaluate_own_response after plan_and_run
+		//
+		// plan_and_run gives Ashley facts. evaluate_own_response ensures she assembled
+		// them correctly before sending. If she used plan_and_run but skipped evaluation,
+		// inject a forcing message and run one more LLM+dispatch cycle.
+		if (
+			toolsUsed.has("plan_and_run") &&
+			!toolsUsed.has("evaluate_own_response")
+		) {
+			dbg("enforce:evaluate_own_response — plan used without evaluation");
+			messages.push({ role: "assistant", content: llmResp.text || "" });
+			messages.push({
+				role: "user",
+				content:
+					"[SYSTEM: evaluation_required]\n" +
+					"You used plan_and_run but did not call evaluate_own_response. " +
+					"This is mandatory. Call evaluate_own_response NOW to verify your answer " +
+					"before responding to the user.",
+			});
+			const evalResp = await callLLM(systemPrompt, messages, tools);
+			// Dispatch any evaluation tool calls
+			if (evalResp.toolCalls.length > 0) {
+				messages.push({
+					role: "assistant",
+					content: evalResp.text || "",
+					tool_calls: evalResp.toolCalls.map((tc) => ({
+						id: tc.id,
+						type: "function",
+						function: { name: tc.name, arguments: JSON.stringify(tc.input) },
+					})),
+				});
+				const evalSettled = await Promise.all(
+					evalResp.toolCalls.map(async (tc) => {
+						toolsUsed.add(tc.name);
+						let output: any;
+						try {
+							output = await registry.dispatch(tc.name, tc.input, approve);
+						} catch (e) {
+							output = { error: String(e) };
+						}
+						dbg(`enforce:observe ${tc.name}`, output);
+						return { id: tc.id, output };
+					}),
+				);
+				for (const { id, output } of evalSettled) {
+					messages.push({
+						role: "tool",
+						tool_call_id: id,
+						content: JSON.stringify(output),
+					});
+				}
+				llmResp = await callLLM(systemPrompt, messages, tools);
+			} else {
+				llmResp = evalResp;
+			}
+		}
+
+		// 4c. UPDATE freeform counter
+		// Reset if any tool was used this turn, increment otherwise.
+		this._consecutiveFreeformTurns =
+			toolsUsed.size > 0 ? 0 : this._consecutiveFreeformTurns + 1;
+		dbg("freeform:counter", {
+			consecutiveFreeformTurns: this._consecutiveFreeformTurns,
+		});
+
+		// 5. REFLECT — verify personal claims before responding.
+		// Skip when real-time observation tools were used — those responses are
+		// grounded in live tool output, not DB memory, so DB fact-checking is wrong.
+		const REALTIME_TOOLS = new Set(["observe_screen", "start_screen_watch", "get_active_app", "read_file", "search_web", "search_papers", "get_weather"]);
+		const usedRealtimeTool = [...toolsUsed].some(t => REALTIME_TOOLS.has(t));
+		if (g.reflectiveEnabled && llmResp.text && !usedRealtimeTool) {
 			const report = await this.reflective.check(llmResp.text);
 			dbg("reflective:report", {
-				claims:          report.claims.length,
-				skipped:         report.skipped,
+				claims: report.claims.length,
+				skipped: report.skipped,
 				divergenceCapped: report.divergenceCapped,
 			});
 
 			if (report.revised_draft) {
 				// Judge provided a pre-corrected draft — use it directly
 				llmResp = { ...llmResp, text: report.revised_draft };
-			} else if (!report.skipped && !report.divergenceCapped && report.claims.length > 0) {
+			} else if (
+				!report.skipped &&
+				!report.divergenceCapped &&
+				report.claims.length > 0
+			) {
 				const issues = report.claims.filter(
 					(c) => c.status === "invented" || c.status === "contradicted",
 				);
@@ -258,10 +388,17 @@ export class AgentLoop {
 					dbg("reflective:correction", { issues: issues.length });
 					messages.push({ role: "assistant", content: llmResp.text });
 					messages.push({ role: "user", content: correctionMsg });
-					const revised = await callLLM(systemPrompt, messages, [], onToken);
+					const revised = await callLLM(systemPrompt, messages, []);
 					if (revised.text) llmResp = revised;
 				}
 			}
+		}
+
+		// 5b. EMIT final text for tool turns.
+		// For no-tool turns, the buffer was already flushed after the initial call.
+		// For tool turns, the buffer was discarded; emit the final post-tool text now.
+		if (toolsUsed.size > 0 && llmResp.text) {
+			onToken?.(llmResp.text);
 		}
 
 		// 6. RESPOND — update window

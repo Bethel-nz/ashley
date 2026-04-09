@@ -11,6 +11,8 @@ use crate::memory::{
     plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, skip_step, patch_step_input, StepDef as PlanStepDef},
     goals::{create_goal, update_goal_progress, list_goals},
     agenda::get_agenda,
+    personality,
+    people::{self, Contact},
 };
 use crate::fs::{
     db::open_files_db,
@@ -399,10 +401,12 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 }
             }
 
-            // 3. Optionally call vision LLM for text description
+            // 3. Optionally call vision LLM for text description.
+            // Always uses llama-4-scout — the only Groq model with vision support.
+            // Decoupled from PROVIDER_MODEL so switching the main model doesn't break vision.
             let description = if describe {
                 let api_key  = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
-                let model    = std::env::var("PROVIDER_MODEL")
+                let model    = std::env::var("ASHLEY_VISION_MODEL")
                     .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
                 let base_url = std::env::var("PROVIDER_BASE_URL")
                     .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
@@ -620,6 +624,92 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::ObservePersonality { trait_name, observation, confidence } => {
+            crate::dbg!("observe_personality", "trait={:?} confidence={:?}", trait_name, confidence);
+            match personality::insert_observation(&state.db, &trait_name, &observation, &confidence).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetPersonalityProfile => {
+            crate::dbg!("get_personality_profile", "");
+            match personality::get_personality_profile(&state.db).await {
+                Ok(profile) => {
+                    let data: Vec<serde_json::Value> = profile.into_iter().map(|obs| serde_json::json!({
+                        "trait": obs.trait_name,
+                        "observation": obs.observation,
+                        "confidence": obs.confidence,
+                    })).collect();
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpsertContact { name, display_name, phone, email, aliases } => {
+            let key = people::normalise(&name);
+            crate::dbg!("upsert_contact", "key={:?}", key);
+            let contact = Contact { name: key, display_name, phone, email, aliases };
+            match people::upsert_contact(&state.db, &contact).await {
+                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::LookupContact { query } => {
+            crate::dbg!("lookup_contact", "query={:?}", query);
+            match people::lookup_contact(&state.db, &query).await {
+                Ok(Some(c)) => Response::ok(serde_json::json!({
+                    "name":         c.name,
+                    "display_name": c.display_name,
+                    "phone":        c.phone,
+                    "email":        c.email,
+                    "aliases":      c.aliases,
+                })),
+                Ok(None)    => Response::ok(serde_json::json!(null)),
+                Err(e)      => Response::err(e.to_string()),
+            }
+        }
+
+        Request::ListContacts => {
+            crate::dbg!("list_contacts", "");
+            match people::list_contacts(&state.db).await {
+                Ok(contacts) => {
+                    let data: Vec<serde_json::Value> = contacts.into_iter().map(|c| serde_json::json!({
+                        "name":         c.name,
+                        "display_name": c.display_name,
+                        "phone":        c.phone,
+                        "email":        c.email,
+                        "aliases":      c.aliases,
+                    })).collect();
+                    Response::ok(serde_json::json!(data))
+                }
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::RunShortcut { name, input } => {
+            crate::dbg!("run_shortcut", "name={:?}", name);
+            let mut cmd = tokio::process::Command::new("shortcuts");
+            cmd.arg("run").arg(&name);
+            if let Some(ref s) = input {
+                cmd.arg("--input-string").arg(s);
+            }
+            match cmd.output().await {
+                Ok(out) if out.status.success() => {
+                    Response::ok(serde_json::json!({ "ok": true, "ran": name }))
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { format!("exit code {:?}", out.status.code()) };
+                    Response::err(format!("shortcut '{}' failed: {}", name, detail))
+                }
+                Err(e) => Response::err(format!("could not launch shortcuts CLI: {e}")),
+            }
+        }
+
         Request::Query { aql } => {
             crate::dbg!("query", "{}", aql.trim());
             match state.db.execute(aql).await {
@@ -659,7 +749,7 @@ async fn describe_screen(
                 },
                 {
                     "type": "text",
-                    "text": "Describe what you see on this screen in 2-3 sentences. Focus on what the user is actively working on."
+                    "text": "Analyze this screenshot in high detail. Identify every open window and its contents. If a terminal is visible, read the current command, any output, and the working directory if shown. If code is visible, identify the language and what the code appears to be doing. Describe the active application and the specific task the user is currently performing. Be precise and technical."
                 }
             ]
         }],

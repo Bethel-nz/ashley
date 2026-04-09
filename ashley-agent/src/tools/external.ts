@@ -9,96 +9,99 @@ import OpenAI from "openai";
 import { GROQ_RESPONSES_URL, MODEL_TOOL } from "../constants";
 import type { ToolRegistry } from "./registry";
 
-const PAPER_SEARCH_MCP_URL = "https://paper-search-mcp-openai-v2--titansneaker.run.tools";
-const WEATHER_MCP_URL      = "https://mcp_weather_server--isdaniel.run.tools";
+const PAPER_SEARCH_MCP_URL =
+	"https://paper-search-mcp-openai-v2--titansneaker.run.tools";
+const WEATHER_MCP_URL = "https://mcp_weather_server--isdaniel.run.tools";
 
 function responsesClient(): OpenAI {
-  return new OpenAI({
-    apiKey:  process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY ?? "dummy",
-    baseURL: GROQ_RESPONSES_URL,
-  });
+	return new OpenAI({
+		apiKey: process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY ?? "dummy",
+		baseURL: GROQ_RESPONSES_URL,
+	});
 }
 
 async function callMcp(
-  input:      string,
-  serverUrl:  string,
-  serverLabel: string,
+	input: string,
+	serverUrl: string,
+	serverLabel: string,
 ): Promise<string> {
-  const client   = responsesClient();
-  const response = await (client.responses.create as any)({
-    model:  MODEL_TOOL,
-    input,
-    tools: [{
-      type:             "mcp",
-      server_label:     serverLabel,
-      server_url:       serverUrl,
-      require_approval: "never",
-    }],
-    temperature: 0.2,
-  });
-  return (response as any).output_text ?? "(no output)";
+	const client = responsesClient();
+	const response = await (client.responses.create as any)({
+		model: MODEL_TOOL,
+		input,
+		tools: [
+			{
+				type: "mcp",
+				server_label: serverLabel,
+				server_url: serverUrl,
+				require_approval: "never",
+			},
+		],
+		temperature: 0.2,
+	});
+	return (response as any).output_text ?? "(no output)";
 }
 
 export function registerExternalTools(registry: ToolRegistry): void {
+	registry.register({
+		name: "search_papers",
+		description:
+			"Search academic papers and research. Returns titles, authors, abstracts, and links. " +
+			"Use for: 'find papers on X', 'what does the research say about Y', " +
+			"'latest studies on Z'. Good for technical and scientific questions.",
+		input_schema: {
+			type: "object",
+			properties: {
+				query: {
+					type: "string",
+					description: "Research topic or question to search for",
+				},
+			},
+			required: ["query"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			try {
+				const text = await callMcp(
+					input.query as string,
+					PAPER_SEARCH_MCP_URL,
+					"paper_search",
+				);
+				return { results: text };
+			} catch (err: any) {
+				return { error: err?.message ?? String(err) };
+			}
+		},
+	});
 
-  registry.register({
-    name: "search_papers",
-    description:
-      "Search academic papers and research. Returns titles, authors, abstracts, and links. " +
-      "Use for: 'find papers on X', 'what does the research say about Y', " +
-      "'latest studies on Z'. Good for technical and scientific questions.",
-    input_schema: {
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          description: "Research topic or question to search for",
-        },
-      },
-      required: ["query"],
-    },
-    requiresApproval: false,
-    execute: async (input) => {
-      try {
-        const text = await callMcp(
-          input.query as string,
-          PAPER_SEARCH_MCP_URL,
-          "paper_search",
-        );
-        return { results: text };
-      } catch (err: any) {
-        return { error: err?.message ?? String(err) };
-      }
-    },
-  });
-
-  registry.register({
-    name: "get_weather",
-    description:
-      "Get current weather and forecast for any location. " +
-      "Use when the user asks about weather, temperature, rain, or conditions.",
-    input_schema: {
-      type: "object",
-      properties: {
-        location: {
-          type: "string",
-          description: "City, region, or coordinates — e.g. 'Lagos', 'London', '40.7,-74.0'",
-        },
-      },
-      required: ["location"],
-    },
-    requiresApproval: false,
-    execute: async (input) => {
-      try {
-        const text = await callMcp(
-          `Get current weather and forecast for: ${input.location}`,
-          WEATHER_MCP_URL,
-          "weather",
-        );
-        return { weather: text };
-      } catch (err: any) {
-        return { error: err?.message ?? String(err) };
-      }
-    },
-  });
+	registry.register({
+		name: "get_weather",
+		description:
+			"Get current weather and forecast for any location. " +
+			"Use when the user asks about weather, temperature, rain, or conditions.",
+		input_schema: {
+			type: "object",
+			properties: {
+				location: {
+					type: "string",
+					description:
+						"City, region, or coordinates — e.g. 'Lagos', 'London', '40.7,-74.0'",
+				},
+			},
+			required: ["location"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			try {
+				const text = await callMcp(
+					`Get current weather and forecast for: ${input.location}`,
+					WEATHER_MCP_URL,
+					"weather",
+				);
+				return { weather: text };
+			} catch (err: any) {
+				return { error: err?.message ?? String(err) };
+			}
+		},
+	});
 }

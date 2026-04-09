@@ -8,6 +8,8 @@ pub mod plans;
 pub mod recall;
 pub mod goals;
 pub mod agenda;
+pub mod personality;
+pub mod people;
 mod aql;
 
 pub(crate) use aql::aql_escape;

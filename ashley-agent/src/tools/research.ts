@@ -15,8 +15,8 @@
 
 import Groq from "groq-sdk";
 import { MODEL_RESEARCH } from "../constants";
-import { topicSlug, writeScoutFindings } from "./wiki";
 import type { ToolRegistry } from "./registry";
+import { topicSlug, writeScoutFindings } from "./wiki";
 
 function makeGroqClient(): Groq {
   return new Groq({
@@ -111,12 +111,12 @@ function scoutToMarkdown(
     `**Question:** ${question}`,
     `**Browser sessions:** ${result.sources_visited}`,
     "",
-    "---",
+    "",
     "",
     result.content,
   ];
   if (result.reasoning) {
-    lines.push("", "---", "### Compound reasoning trace", "", result.reasoning);
+    lines.push("", "", "### Compound reasoning trace", "", result.reasoning);
   }
   return lines.join("\n");
 }
@@ -169,7 +169,7 @@ export function registerResearchTools(registry: ToolRegistry): void {
 
       // Fan-out: spawns N parallel browser sessions via groq/compound, significantly reducing total wall-clock time.
       const results = await Promise.all(
-      	angles.map((angle) => runScout(topic, angle, question, url)),
+        angles.map((angle) => runScout(topic, angle, question, url)),
       );
       // Persist each scout's raw findings to wiki/{slug}/scout-{n}-{ts}.md
       await Promise.all(
@@ -185,7 +185,7 @@ export function registerResearchTools(registry: ToolRegistry): void {
       // Merge all findings into a single block for Ashley's immediate response
       const merged = results
         .map((r, i) => `## Scout ${i + 1} — ${r.angle}\n\n${r.content}`)
-        .join("\n\n---\n\n");
+        .join("\n\n\n\n");
 
       const totalSessions = results.reduce((s, r) => s + r.sources_visited, 0);
 

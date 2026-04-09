@@ -224,6 +224,35 @@ pub enum Request {
     /// query-gated out of context.
     GetCoreProfile,
     Query { aql: String },
+    /// Record a behavioral observation about the user's communication style.
+    /// Accumulates over time — does not overwrite; confidence determines which
+    /// observation surfaces in the profile block.
+    ObservePersonality {
+        trait_name:  String,   // e.g. "humor_style"
+        observation: String,   // free-text behavioural note
+        confidence:  String,   // "low" | "medium" | "high"
+    },
+    /// Return the best observation per personality trait for prompt injection.
+    GetPersonalityProfile,
+    /// Create or update a contact. `name` is auto-normalised to snake_case.
+    UpsertContact {
+        name:         String,
+        display_name: String,
+        phone:        Option<String>,
+        email:        Option<String>,
+        aliases:      Vec<String>,
+    },
+    /// Find a contact by name key, display name, or alias. Case-insensitive.
+    LookupContact {
+        query: String,
+    },
+    /// Return all stored contacts.
+    ListContacts,
+    /// Run an Apple Shortcut by name with an optional input string.
+    RunShortcut {
+        name:  String,
+        input: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]

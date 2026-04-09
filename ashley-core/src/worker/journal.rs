@@ -5,12 +5,11 @@ use crate::memory::{
 use anyhow::Result;
 use aurora_db::Aurora;
 use serde::Deserialize;
-use chrono::Timelike;
 use super::summarizer::RawTurn;
 
 #[derive(Deserialize)]
 pub struct JournalResponse {
-    pub journal_entry: String,
+    pub journal_entry: serde_json::Value,
 }
 
 pub fn build_journal_prompt(turns: &[RawTurn]) -> String {
@@ -99,11 +98,17 @@ pub async fn run_journal(
 
     let journal_resp: JournalResponse = serde_json::from_str(content)?;
 
+    let journal_entry_str = if journal_resp.journal_entry.is_string() {
+        journal_resp.journal_entry.as_str().unwrap().to_string()
+    } else {
+        serde_json::to_string_pretty(&journal_resp.journal_entry).unwrap_or_default()
+    };
+
     // Store in Memvid as mv2://journal/YYYY-MM-DD
     let today_str = now.format("%Y-%m-%d").to_string();
     let timestamp = now.to_rfc3339();
 
-    memvid.put_journal(&journal_resp.journal_entry, &today_str, &timestamp)?;
+    memvid.put_journal(&journal_entry_str, &today_str, &timestamp)?;
 
     crate::dbg!("worker:journal", "journal entry saved for {}", today_str);
     Ok(())

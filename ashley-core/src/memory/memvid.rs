@@ -470,8 +470,8 @@ mod tests {
 
         // Request a wide range — both frames should be in the timeline
         let entries = store.timeline_range(
-            "2026-04-06T00:00:00Z",
-            "2026-04-06T23:59:59Z",
+            "2020-01-01T00:00:00Z",
+            "2030-12-31T23:59:59Z",
             50,
         ).unwrap();
 

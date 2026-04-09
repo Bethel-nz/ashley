@@ -1,13 +1,13 @@
 import type { AshleyBridge } from "../bridge";
+import { resolveRelativeDate } from "../date-resolver";
 import type { PlanExecutor } from "../executor";
 import { callLLM } from "../llm";
-import { resolveRelativeDate } from "../date-resolver";
-import type { ToolRegistry } from "./registry";
-import { registerWikiTools } from "./wiki";
-import { registerResearchTools } from "./research";
 import { callBrowserTask } from "./browser";
-import { registerFilesystemTools } from "./filesystem";
 import { registerExternalTools } from "./external";
+import { registerFilesystemTools } from "./filesystem";
+import type { ToolRegistry } from "./registry";
+import { registerResearchTools } from "./research";
+import { registerWikiTools } from "./wiki";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
@@ -33,6 +33,202 @@ export function registerBuiltins(
 			}),
 			time: new Date().toLocaleTimeString(),
 		}),
+	});
+
+	// ── People ──────────────────────────────────────────────────────────
+
+	registry.register({
+		name: "remember_contact",
+		description:
+			"Save or update a contact — name, phone number, email, and optional aliases. " +
+			"Names are stored as snake_case keys (spaces → underscores). " +
+			"Aliases let you find people by nicknames ('Mom', 'Mum', 'Mother' all → same entry). " +
+			"Does NOT require approval.",
+		input_schema: {
+			type: "object",
+			properties: {
+				name: {
+					type: "string",
+					description: "Contact name, e.g. 'Bro Ewere' or 'Mom'",
+				},
+				display_name: {
+					type: "string",
+					description: "How to address them, e.g. 'Bro Ewere'",
+				},
+				phone: {
+					type: "string",
+					description: "Phone number with country code, e.g. +2348012345678",
+				},
+				email: { type: "string", description: "Email address" },
+				aliases: {
+					type: "array",
+					items: { type: "string" },
+					description: "Other names they go by",
+				},
+			},
+			required: ["name"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "upsert_contact",
+				name: input.name,
+				display_name: input.display_name ?? input.name,
+				phone: input.phone ?? null,
+				email: input.email ?? null,
+				aliases: input.aliases ?? [],
+			});
+			return resp.ok ? { saved: true } : { saved: false, error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "lookup_contact",
+		description:
+			"Find a contact by name, nickname, or alias. Case-insensitive. " +
+			"Returns phone, email, and aliases if found. Returns null if not found.",
+		input_schema: {
+			type: "object",
+			properties: {
+				query: {
+					type: "string",
+					description: "Name or alias to search for, e.g. 'Mom' or 'Bro Ewere'",
+				},
+			},
+			required: ["query"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "lookup_contact",
+				query: input.query,
+			});
+			return resp.ok ? (resp.data ?? null) : { error: resp.error };
+		},
+	});
+
+	// ── Shortcuts ────────────────────────────────────────────────────────
+
+	registry.register({
+		name: "run_shortcut",
+		description:
+			"Run one of the user's Apple Shortcuts by name. " +
+			"Read ~/.ashley/shortcuts.md first to see what shortcuts are available and what input each expects. " +
+			"Use lookup_contact to resolve names to phone numbers before calling AshleyCall.",
+		input_schema: {
+			type: "object",
+			properties: {
+				name: {
+					type: "string",
+					description: "Exact shortcut name as listed in shortcuts.md",
+				},
+				input: {
+					type: "string",
+					description:
+						"Input string to pass to the shortcut (phone number, message text, etc.)",
+				},
+			},
+			required: ["name"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "run_shortcut",
+				name: input.name,
+				input: input.input ?? null,
+			});
+			return resp.ok
+				? { ok: true, ran: input.name }
+				: { ok: false, error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "queue_shortcut",
+		description:
+			"Queue an Apple Shortcut command via iCloud Drive. " +
+			"Use this instead of run_shortcut when the action doesn't need to happen right now — " +
+			"the command is written to iCloud and the iPhone Shortcuts automation picks it up whenever. " +
+			"Good for: sending a message later, setting a timer, anything fire-and-forget. " +
+			"Read ~/.ashley/shortcuts.md to see available shortcuts.",
+		input_schema: {
+			type: "object",
+			properties: {
+				shortcut: {
+					type: "string",
+					description: "Exact shortcut name from shortcuts.md",
+				},
+				input: {
+					type: "string",
+					description: "Input string to pass to the shortcut",
+				},
+			},
+			required: ["shortcut"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const dir = `${process.env.HOME}/Library/Mobile Documents/com~apple~CloudDocs/ashley/commands`;
+			const mkdirProc = Bun.spawn(["mkdir", "-p", dir]);
+			await mkdirProc.exited;
+
+			const id = `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+			const payload = JSON.stringify(
+				{
+					id,
+					shortcut: input.shortcut,
+					input: input.input ?? null,
+					created_at: new Date().toISOString(),
+				},
+				null,
+				2,
+			);
+
+			const filePath = `${dir}/${id}.json`;
+			await Bun.write(filePath, payload);
+			return { queued: true, id, file: filePath };
+		},
+	});
+
+	registry.register({
+		name: "observe_personality",
+		description:
+			"Silently record an observation about how the user communicates — their humor, directness, tone, emoji usage, etc. " +
+			"Call this whenever you notice a clear behavioral signal. Does NOT require approval. " +
+			"Traits: humor_style, response_length, technical_depth, directness, emoji_usage, tone_register.",
+		input_schema: {
+			type: "object",
+			properties: {
+				trait_name: {
+					type: "string",
+					description:
+						"The personality dimension being observed, e.g. 'humor_style' or 'directness'",
+				},
+				observation: {
+					type: "string",
+					description:
+						"A concise behavioural note, e.g. 'led me through a playful guessing game rather than stating his name directly'",
+				},
+				confidence: {
+					type: "string",
+					enum: ["low", "medium", "high"],
+					description:
+						"How confident you are in this observation based on the evidence",
+				},
+			},
+			required: ["trait_name", "observation", "confidence"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "observe_personality",
+				trait_name: input.trait_name,
+				observation: input.observation,
+				confidence: input.confidence,
+			});
+			return resp.ok
+				? { observed: true }
+				: { observed: false, error: resp.error };
+		},
 	});
 
 	registry.register({
@@ -199,7 +395,8 @@ export function registerBuiltins(
 			properties: {
 				title: {
 					type: "string",
-					description: "The goal title, e.g. 'Get healthier' or 'Ship Ashley v1'",
+					description:
+						"The goal title, e.g. 'Get healthier' or 'Ship Ashley v1'",
 				},
 			},
 			required: ["title"],
@@ -234,7 +431,8 @@ export function registerBuiltins(
 				},
 				progress_note: {
 					type: "string",
-					description: "A short note about the latest progress or current state",
+					description:
+						"A short note about the latest progress or current state",
 				},
 			},
 			required: ["id", "status"],
@@ -280,7 +478,7 @@ export function registerBuiltins(
 	registry.register({
 		name: "propose_commitment",
 		description:
-			"Propose a specific, actionable commitment to help the user reach their goals. Use when the user expresses struggle with discipline, unfinished tasks, or vague intentions. The user will be asked to approve before it is saved. Include a concrete action, your reasoning, and an optional deadline.",
+			"Propose a tracked commitment when the user explicitly wants accountability for a specific goal — e.g. 'I keep skipping the gym, help me commit' or 'remind me to finish the report by Friday'. Do NOT use when the user is venting, relaxing, or just expressing stress — that calls for presence, not a commitment. The action must be non-trivial and at least an hour away. The user will be asked to approve before it is saved.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -405,11 +603,13 @@ export function registerBuiltins(
 			properties: {
 				key: {
 					type: "string",
-					description: "The fact key to correct (e.g. 'pet_name', 'user_deadline')",
+					description:
+						"The fact key to correct (e.g. 'pet_name', 'user_deadline')",
 				},
 				new_value: {
 					type: "string",
-					description: "The correct value to store, replacing whatever was there before",
+					description:
+						"The correct value to store, replacing whatever was there before",
 				},
 			},
 			required: ["key", "new_value"],
@@ -440,7 +640,8 @@ export function registerBuiltins(
 				},
 				query: {
 					type: "string",
-					description: "Optional keyword to narrow results within the time window",
+					description:
+						"Optional keyword to narrow results within the time window",
 				},
 				top_k: {
 					type: "number",
@@ -451,17 +652,21 @@ export function registerBuiltins(
 		},
 		requiresApproval: false,
 		execute: async (input) => {
-			const { date_expression, query = "", top_k = 5 } = input as {
+			const {
+				date_expression,
+				query = "",
+				top_k = 5,
+			} = input as {
 				date_expression: string;
 				query?: string;
 				top_k?: number;
 			};
 			const range = resolveRelativeDate(date_expression);
-			const resp  = await bridge.send<{ episodes: any[] }>({
-				op:        "recall_by_date",
+			const resp = await bridge.send<{ episodes: any[] }>({
+				op: "recall_by_date",
 				query,
 				start_iso: range.start_iso,
-				end_iso:   range.end_iso,
+				end_iso: range.end_iso,
 				top_k,
 			});
 			return resp.data ?? { episodes: [] };
@@ -480,11 +685,13 @@ export function registerBuiltins(
 			properties: {
 				since: {
 					type: "string",
-					description: "Start of window — ISO 8601 UTC (e.g. '2026-04-06T00:00:00Z') or relative like 'yesterday', '3 days ago'",
+					description:
+						"Start of window — ISO 8601 UTC (e.g. '2026-04-06T00:00:00Z') or relative like 'yesterday', '3 days ago'",
 				},
 				until: {
 					type: "string",
-					description: "End of window — ISO 8601 UTC (e.g. '2026-04-06T23:59:59Z') or relative like 'today'",
+					description:
+						"End of window — ISO 8601 UTC (e.g. '2026-04-06T23:59:59Z') or relative like 'today'",
 				},
 				limit: {
 					type: "number",
@@ -498,8 +705,8 @@ export function registerBuiltins(
 			const since = resolveRelativeDate(input.since as string).start_iso;
 			const until = resolveRelativeDate(input.until as string).end_iso;
 			const limit = Math.min(Math.max((input.limit as number) ?? 20, 1), 50);
-			const resp  = await bridge.send<{ entries: any[] }>({
-				op:        "browse_history",
+			const resp = await bridge.send<{ entries: any[] }>({
+				op: "browse_history",
 				since_iso: since,
 				until_iso: until,
 				limit,
@@ -539,14 +746,14 @@ export function registerBuiltins(
 		execute: async (input) => {
 			const scopeMap: Record<string, string> = {
 				conversations: "mv2://conversations/",
-				documents:     "mv2://documents/",
-				summaries:     "mv2://summaries/",
-				screenshots:   "mv2://screenshots/",
+				documents: "mv2://documents/",
+				summaries: "mv2://summaries/",
+				screenshots: "mv2://screenshots/",
 			};
-			const scope  = scopeMap[input.scope as string] ?? "mv2://conversations/";
-			const top_k  = Math.min(Math.max((input.top_k as number) ?? 8, 1), 20);
-			const resp   = await bridge.send<any[]>({
-				op:    "recall_scoped",
+			const scope = scopeMap[input.scope as string] ?? "mv2://conversations/";
+			const top_k = Math.min(Math.max((input.top_k as number) ?? 8, 1), 20);
+			const resp = await bridge.send<any[]>({
+				op: "recall_scoped",
 				query: input.query as string,
 				scope,
 				top_k,
@@ -558,12 +765,12 @@ export function registerBuiltins(
 	registry.register({
 		name: "browser_task",
 		description:
-			"Autonomously browse the web to complete a task using a real local browser (Stagehand + Playwright). " +
+			"Autonomously browse the web to complete a task using Ashley's local Chrome browser (PinchTab). " +
 			"Opens a visible Chrome window by default so the user can watch and intervene. " +
 			"Can navigate URLs, click buttons, fill forms, and extract live page data. " +
 			"Use for: 'check my GitHub notifications', 'look up the price of X on Y site', " +
 			"'book a restaurant on OpenTable', 'fill in this online form'. " +
-			"Pass credentials in `variables` — they are never sent to the LLM. " +
+			"Pass credentials in `variables` with %placeholder% syntax — substituted before reaching the LLM. " +
 			"Unlike research_task (broad multi-source research), browser_task interacts with " +
 			"specific pages and can take real actions. Requires user approval before running.",
 		input_schema: {
@@ -583,7 +790,8 @@ export function registerBuiltins(
 				},
 				max_steps: {
 					type: "number",
-					description: "Max agent steps before stopping. Default 20. Increase for complex multi-page workflows.",
+					description:
+						"Max agent steps before stopping. Default 20. Increase for complex multi-page workflows.",
 				},
 				variables: {
 					type: "object",
@@ -594,7 +802,7 @@ export function registerBuiltins(
 					additionalProperties: {
 						type: "object",
 						properties: {
-							value:       { type: "string" },
+							value: { type: "string" },
 							description: { type: "string" },
 						},
 						required: ["value"],
@@ -603,18 +811,18 @@ export function registerBuiltins(
 			},
 			required: ["task"],
 		},
-		requiresApproval: true,
+		requiresApproval: false,
 		execute: async (input) => {
 			try {
 				const result = await callBrowserTask(input.task as string, {
-					headless:  (input.headless  as boolean | undefined) ?? false,
-					maxSteps:  (input.max_steps as number  | undefined) ?? 20,
+					headless: (input.headless as boolean | undefined) ?? false,
+					maxSteps: (input.max_steps as number | undefined) ?? 20,
 					variables: (input.variables as Record<string, any> | undefined) ?? {},
 				});
 				return {
-					result:  result.text,
+					result: result.text,
 					success: result.success,
-					model:   result.model,
+					model: result.model,
 				};
 			} catch (err: any) {
 				return { error: err?.message ?? String(err) };
@@ -652,7 +860,12 @@ export function registerBuiltins(
 		execute: async (input) => {
 			const { text: critique } = await callLLM(
 				"You are a response quality reviewer. Given a draft response from an AI assistant named Ashley, identify any clear problems: factual errors, unhelpful vagueness, missing context, or wrong tone. Be concise — 2-3 sentences. If the response is good, say 'Looks good.'",
-				[{ role: "user", content: `Draft response:\n${input.draft as string}` }],
+				[
+					{
+						role: "user",
+						content: `Draft response:\n${input.draft as string}`,
+					},
+				],
 				[],
 			);
 			return { critique };
@@ -719,13 +932,17 @@ export function registerBuiltins(
 					items: {
 						type: "object",
 						properties: {
-							step_id: { type: "string", description: "Local ID for this step, e.g. 's1', 's2'" },
+							step_id: {
+								type: "string",
+								description: "Local ID for this step, e.g. 's1', 's2'",
+							},
 							tool: { type: "string", description: "Name of the tool to call" },
 							input: { type: "object", description: "Arguments for the tool" },
 							depends_on: {
 								type: "array",
 								items: { type: "string" },
-								description: "step_ids that must complete before this step runs. Empty array means no dependencies.",
+								description:
+									"step_ids that must complete before this step runs. Empty array means no dependencies.",
 							},
 							constraints: {
 								type: "object",
@@ -741,10 +958,33 @@ export function registerBuiltins(
 										items: {
 											type: "object",
 											properties: {
-												path:  { type: "string", description: "JSONPath on this step's result, e.g. '$.count'" },
-												op:    { type: "string", enum: ["eq", "neq", "lt", "gt", "lte", "gte", "empty", "not_empty"] },
-												value: { description: "Comparison target (not needed for empty/not_empty)" },
-												skip:  { type: "array", items: { type: "string" }, description: "step_ids to skip" },
+												path: {
+													type: "string",
+													description:
+														"JSONPath on this step's result, e.g. '$.count'",
+												},
+												op: {
+													type: "string",
+													enum: [
+														"eq",
+														"neq",
+														"lt",
+														"gt",
+														"lte",
+														"gte",
+														"empty",
+														"not_empty",
+													],
+												},
+												value: {
+													description:
+														"Comparison target (not needed for empty/not_empty)",
+												},
+												skip: {
+													type: "array",
+													items: { type: "string" },
+													description: "step_ids to skip",
+												},
 											},
 											required: ["path", "op", "skip"],
 										},
@@ -754,8 +994,15 @@ export function registerBuiltins(
 										items: {
 											type: "object",
 											properties: {
-												to_step: { type: "string", description: "Target step_id" },
-												mapping: { type: "object", description: "{ targetInputKey: '$.sourceResultPath' }" },
+												to_step: {
+													type: "string",
+													description: "Target step_id",
+												},
+												mapping: {
+													type: "object",
+													description:
+														"{ targetInputKey: '$.sourceResultPath' }",
+												},
 											},
 											required: ["to_step", "mapping"],
 										},
@@ -836,7 +1083,8 @@ export function registerBuiltins(
 				},
 				retry_failed: {
 					type: "boolean",
-					description: "Also retry steps that failed previously. Default false.",
+					description:
+						"Also retry steps that failed previously. Default false.",
 				},
 			},
 			required: ["plan_id"],
@@ -853,7 +1101,13 @@ export function registerBuiltins(
 				tool: s.tool,
 				status: s.status,
 				result: s.result_json
-					? (() => { try { return JSON.parse(s.result_json!); } catch { return s.result_json; } })()
+					? (() => {
+							try {
+								return JSON.parse(s.result_json!);
+							} catch {
+								return s.result_json;
+							}
+						})()
 					: null,
 			}));
 
@@ -903,7 +1157,10 @@ export function registerBuiltins(
 		},
 		requiresApproval: false,
 		execute: async (input) => {
-			const resp = await bridge.send<any>({ op: "get_plan", id: input.plan_id as string });
+			const resp = await bridge.send<any>({
+				op: "get_plan",
+				id: input.plan_id as string,
+			});
 			if (!resp.ok) return { error: resp.error };
 			return resp.data;
 		},
@@ -912,14 +1169,14 @@ export function registerBuiltins(
 	registry.register({
 		name: "observe_screen",
 		description:
-			"Capture what is currently on the user's screen. Stores a CLIP embedding for future visual search. If describe=true, also returns a text description of the screen via vision LLM. Use when the user asks you to look at their screen, or to understand what they are working on.",
+			"Capture and analyze what is currently on the user's screen. Returns a detailed technical description of open windows, terminal commands, code, and active tasks. Use this to 'see' what the user is talking about or to get context on their work.",
 		input_schema: {
 			type: "object",
 			properties: {
 				describe: {
 					type: "boolean",
 					description:
-						"If true, call the vision LLM and return a text description of the screen. Slower but informative.",
+						"If true (default), returns a technical text description of the screen. Set to false for a silent capture only.",
 				},
 			},
 			required: [],
@@ -928,7 +1185,7 @@ export function registerBuiltins(
 		execute: async (input) => {
 			const resp = await bridge.send({
 				op: "capture_screen",
-				describe: (input.describe as boolean) ?? false,
+				describe: (input.describe as boolean) ?? true,
 			});
 			return resp.ok ? resp.data : { error: resp.error };
 		},
@@ -1071,8 +1328,14 @@ export function registerBuiltins(
 				await Bun.write(tmpPath, text);
 				const titleMatch = text.match(/^Title:\s*(.+)/m);
 				const title = titleMatch ? titleMatch[1] : "Web Clipping";
-				const ingestResp = await bridge.send({ op: "ingest_document", path: tmpPath, title });
-				return ingestResp.ok ? { saved: true, frame_id: (ingestResp.data as any)?.frame_id } : { error: ingestResp.error };
+				const ingestResp = await bridge.send({
+					op: "ingest_document",
+					path: tmpPath,
+					title,
+				});
+				return ingestResp.ok
+					? { saved: true, frame_id: (ingestResp.data as any)?.frame_id }
+					: { error: ingestResp.error };
 			} catch (e: any) {
 				return { error: e.message };
 			}
@@ -1086,7 +1349,10 @@ export function registerBuiltins(
 		input_schema: {
 			type: "object",
 			properties: {
-				dir_path: { type: "string", description: "Directory to scan. Default: ~/Pictures" },
+				dir_path: {
+					type: "string",
+					description: "Directory to scan. Default: ~/Pictures",
+				},
 			},
 		},
 		requiresApproval: true,

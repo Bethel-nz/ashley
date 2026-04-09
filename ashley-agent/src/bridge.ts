@@ -1,5 +1,5 @@
-import type { Socket } from "bun";
 import { decode, encode } from "@msgpack/msgpack";
+import type { Socket } from "bun";
 
 export interface BridgeResponse<T = unknown> {
 	ok: boolean;
@@ -97,7 +97,11 @@ export class AshleyBridge {
 			}
 
 			// Push event — discriminated by { push: true }. Detects unsolicited server-to-client push events (like background notifications) that bypass the standard request-response cycle.
-			if (typeof msg === "object" && msg !== null && (msg as any).push === true) {
+			if (
+				typeof msg === "object" &&
+				msg !== null &&
+				(msg as any).push === true
+			) {
 				const event = msg as PushEvent;
 				for (const handler of this.pushHandlers) handler(event);
 				continue;

@@ -67,6 +67,22 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 created_at:    String!
                 updated_at:    String! @indexed
             }
+
+            define collection personality_observations if not exists {
+                trait:       String! @indexed
+                observation: String!
+                confidence:  String! @indexed
+                created_at:  String!
+            }
+
+            define collection people if not exists {
+                name:         String! @unique @indexed
+                display_name: String!
+                phone:        String
+                email:        String
+                aliases_json: String!
+                updated_at:   String! @indexed
+            }
         }
     "#.to_string()).await?;
 

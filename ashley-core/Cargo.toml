@@ -17,9 +17,12 @@ xcap        = { workspace = true }
 enigo       = { workspace = true }
 base64      = { workspace = true }
 whisper-guard = { path = "../extras/minutes/crates/whisper-guard" }
-walkdir       = "2"
-sha2          = "0.10"
-rusqlite    = { version = "0.31", features = ["bundled"] }
+minutes-core = { path = "../extras/minutes/crates/core", default-features = false, features = ["streaming", "whisper"] }
+walkdir     = "2"
+sha2        = "0.10"
+dotenvy     = { workspace = true }
+rusqlite    = { version = "0.33", features = ["bundled"] }
+
 notify-rust = "4"
 
 [dependencies.chrono]

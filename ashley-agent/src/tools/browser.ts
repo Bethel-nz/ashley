@@ -1,100 +1,342 @@
 //
 // PinchTab-based browser tool.
-// PinchTab runs as a local daemon at localhost:9867.
-// Ashley has her own isolated Chrome profile ("ashley").
+// PinchTab runs as a local daemon at localhost:9867 (server) with per-instance
+// REST APIs at their own ports (e.g. localhost:9870 for the "ashley" profile).
 //
-// Uses Groq Responses API + PinchTab's MCP server so the model
-// drives the browser via 15 native tools (navigate, snapshot, action, etc.)
+// Architecture: PinchTab REST API (per-instance) → local ReAct loop
+// (callProviderWithModel) → LLM drives browser via tool calls → REST calls back
+// to instance.
 //
-// Requires: pinchtab installed and running (ashley-core starts it on boot).
+// We do NOT use MCP here: PinchTab's MCP transport is stdio-only, not HTTP.
 
-import OpenAI from "openai";
-import { GROQ_RESPONSES_URL, MODEL_JUDGE } from "../constants";
+import { MODEL_JUDGE } from "../constants";
+import { callProviderWithModel } from "../provider";
 
-export const BROWSER_TASK_MODEL         = MODEL_JUDGE;
-const PINCHTAB_BASE                     = "http://127.0.0.1:9867";
-const PINCHTAB_MCP_URL                  = `${PINCHTAB_BASE}/mcp`;
-export const BROWSER_RESPONSES_BASE_URL = GROQ_RESPONSES_URL;
+export const BROWSER_TASK_MODEL = MODEL_JUDGE;
+const PINCHTAB_BASE = "http://127.0.0.1:9867";
 
 function pinchtabHeaders(): Record<string, string> {
-  const token = process.env.PINCHTAB_TOKEN;
-  return token
-    ? { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" }
-    : { "Content-Type": "application/json" };
+	const token = process.env.PINCHTAB_TOKEN;
+	return token
+		? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
+		: { "Content-Type": "application/json" };
 }
 
 export interface BrowserTaskResult {
-  text:    string;
-  model:   string;
-  success: boolean;
+	text: string;
+	model: string;
+	success: boolean;
 }
 
-/**
- * Ensure an instance is running for Ashley's profile.
- * Returns the instanceId, or null if PinchTab is unreachable.
- */
-async function ensureAshleyInstance(headless: boolean): Promise<string | null> {
-  try {
-    const headers = pinchtabHeaders();
+// ── PinchTab instance REST client ─────────────────────────────────────────────
 
-    const profiles = await fetch(`${PINCHTAB_BASE}/profiles`, { headers }).then(r => r.json());
-    const profile  = profiles.find((p: any) => p.name === "ashley");
-    if (!profile) return null;
+class PinchTabInstance {
+	constructor(
+		private baseUrl: string,
+		private headers: Record<string, string>,
+	) {}
 
-    const instances = await fetch(`${PINCHTAB_BASE}/instances`, { headers }).then(r => r.json());
-    const existing  = (instances as any[]).find((i: any) =>
-      i.profileId === profile.id && i.status === "running"
-    );
-    if (existing) return existing.id;
+	private async get(path: string): Promise<unknown> {
+		const resp = await fetch(`${this.baseUrl}${path}`, { headers: this.headers });
+		return resp.json();
+	}
 
-    // Side-effect: spins up a persistent local Chrome daemon profile if one isn't already running.
-    const started = await fetch(`${PINCHTAB_BASE}/instances/start`, {
-      method:  "POST",
-      headers,
-      body:    JSON.stringify({ profileId: profile.id, mode: headless ? "headless" : "headed" }),
-    }).then(r => r.json());
+	private async post(path: string, body: unknown): Promise<unknown> {
+		const resp = await fetch(`${this.baseUrl}${path}`, {
+			method: "POST",
+			headers: this.headers,
+			body: JSON.stringify(body),
+		});
+		return resp.json();
+	}
 
-    return started.id ?? null;
-  } catch {
-    return null;
-  }
+	async snapshot(): Promise<unknown> {
+		return this.get("/snapshot");
+	}
+
+	async navigate(url: string): Promise<unknown> {
+		return this.post("/navigate", { url });
+	}
+
+	async find(query: string): Promise<unknown> {
+		return this.post("/find", { query });
+	}
+
+	async action(ref: string, kind: string, extras: Record<string, unknown> = {}): Promise<unknown> {
+		return this.post("/action", { ref, kind, ...extras });
+	}
+
+	async tab(action: "new" | "close" | "focus", tabId?: string): Promise<unknown> {
+		return this.post("/tab", { action, ...(tabId ? { tabId } : {}) });
+	}
+
+	async back(): Promise<unknown> { return this.get("/back"); }
+	async forward(): Promise<unknown> { return this.get("/forward"); }
+	async console(): Promise<unknown> { return this.get("/console"); }
+	async network(): Promise<unknown> { return this.get("/network"); }
 }
+
+// ── Instance management ───────────────────────────────────────────────────────
+
+async function getAshleyInstance(headless: boolean): Promise<{ id: string; url: string } | null> {
+	try {
+		const headers = pinchtabHeaders();
+
+		const profiles: any[] = await fetch(`${PINCHTAB_BASE}/profiles`, { headers }).then((r) => r.json());
+		const profile = profiles.find((p: any) => p.name === "ashley");
+		if (!profile) return null;
+
+		const instances: any[] = await fetch(`${PINCHTAB_BASE}/instances`, { headers }).then((r) => r.json());
+		const existing = instances.find((i: any) => i.profileId === profile.id && i.status === "running");
+		if (existing) return { id: existing.id, url: existing.url };
+
+		const started: any = await fetch(`${PINCHTAB_BASE}/instances/start`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ profileId: profile.id, mode: headless ? "headless" : "headed" }),
+		}).then((r) => r.json());
+
+		return started.id ? { id: started.id, url: started.url } : null;
+	} catch {
+		return null;
+	}
+}
+
+// ── User input interrupt ──────────────────────────────────────────────────────
+// Thrown by dispatchBrowserTool when the agent calls request_user_input.
+// callBrowserTask catches it and returns early — Chrome stays open on the
+// current page so the user can respond and the next call continues from there.
+
+class UserInputRequired extends Error {
+	constructor(public readonly question: string) {
+		super(question);
+	}
+}
+
+// ── Tool definitions for the LLM ─────────────────────────────────────────────
+
+const BROWSER_TOOLS = [
+	{
+		name: "snapshot",
+		description: "Get the current page's accessibility tree — shows all interactive elements with their ref IDs. Always snapshot before acting.",
+		input_schema: { type: "object", properties: {}, required: [] },
+	},
+	{
+		name: "navigate",
+		description: "Navigate to a URL.",
+		input_schema: {
+			type: "object",
+			properties: { url: { type: "string", description: "Full URL to navigate to" } },
+			required: ["url"],
+		},
+	},
+	{
+		name: "find",
+		description: "Find an element on the page by natural language description. Returns the best matching ref ID.",
+		input_schema: {
+			type: "object",
+			properties: { query: { type: "string", description: "Natural language description of the element" } },
+			required: ["query"],
+		},
+	},
+	{
+		name: "click",
+		description: "Click an element by its ref ID from snapshot.",
+		input_schema: {
+			type: "object",
+			properties: { ref: { type: "string", description: "Element ref from snapshot (e.g. 'e5')" } },
+			required: ["ref"],
+		},
+	},
+	{
+		name: "type",
+		description: "Type text into a focused/focusable input element.",
+		input_schema: {
+			type: "object",
+			properties: {
+				ref: { type: "string", description: "Element ref to type into" },
+				text: { type: "string", description: "Text to type" },
+			},
+			required: ["ref", "text"],
+		},
+	},
+	{
+		name: "hover",
+		description: "Hover over an element.",
+		input_schema: {
+			type: "object",
+			properties: { ref: { type: "string", description: "Element ref to hover" } },
+			required: ["ref"],
+		},
+	},
+	{
+		name: "scroll",
+		description: "Scroll the page or an element.",
+		input_schema: {
+			type: "object",
+			properties: {
+				ref: { type: "string", description: "Element ref to scroll (use 'e0' for page)" },
+				direction: { type: "string", enum: ["up", "down", "left", "right"] },
+			},
+			required: ["ref", "direction"],
+		},
+	},
+	{
+		name: "tab",
+		description: "Manage browser tabs — open a new tab, close current tab, or focus a tab by ID.",
+		input_schema: {
+			type: "object",
+			properties: {
+				action: { type: "string", enum: ["new", "close", "focus"] },
+				tabId: { type: "string", description: "Tab ID for focus/close (optional)" },
+			},
+			required: ["action"],
+		},
+	},
+	{
+		name: "back",
+		description: "Go back in browser history.",
+		input_schema: { type: "object", properties: {}, required: [] },
+	},
+	{
+		name: "forward",
+		description: "Go forward in browser history.",
+		input_schema: { type: "object", properties: {}, required: [] },
+	},
+	{
+		name: "console_logs",
+		description: "Get browser console logs.",
+		input_schema: { type: "object", properties: {}, required: [] },
+	},
+	{
+		name: "network_requests",
+		description: "Get recent network requests.",
+		input_schema: { type: "object", properties: {}, required: [] },
+	},
+	{
+		name: "request_user_input",
+		description:
+			"Pause the browser task and ask the user for input or clarification. Use whenever you " +
+			"are blocked, uncertain, or need something only the user can provide — an OTP, a " +
+			"CAPTCHA, a decision between options, a missing piece of information, or anything you " +
+			"should not guess. The browser window stays open exactly where it is. Once the user " +
+			"responds, a new browser_task call will resume from the current page.",
+		input_schema: {
+			type: "object",
+			properties: {
+				question: {
+					type: "string",
+					description: "The question to ask the user, e.g. 'Please enter the OTP sent to your phone.'",
+				},
+			},
+			required: ["question"],
+		},
+	},
+];
+
+// ── Tool dispatcher ───────────────────────────────────────────────────────────
+
+async function dispatchBrowserTool(
+	name: string,
+	input: Record<string, any>,
+	instance: PinchTabInstance,
+): Promise<string> {
+	let result: unknown;
+
+	switch (name) {
+		case "snapshot":       result = await instance.snapshot(); break;
+		case "navigate":       result = await instance.navigate(input.url); break;
+		case "find":           result = await instance.find(input.query); break;
+		case "click":          result = await instance.action(input.ref, "click"); break;
+		case "type":           result = await instance.action(input.ref, "type", { text: input.text }); break;
+		case "hover":          result = await instance.action(input.ref, "hover"); break;
+		case "scroll":         result = await instance.action(input.ref, "scroll", { direction: input.direction }); break;
+		case "tab":            result = await instance.tab(input.action, input.tabId); break;
+		case "back":           result = await instance.back(); break;
+		case "forward":        result = await instance.forward(); break;
+		case "console_logs":   result = await instance.console(); break;
+		case "network_requests":   result = await instance.network(); break;
+		case "request_user_input": throw new UserInputRequired(input.question as string);
+		default:                   result = { error: `Unknown browser tool: ${name}` };
+	}
+
+	return JSON.stringify(result);
+}
+
+// ── Main entry point ──────────────────────────────────────────────────────────
 
 export async function callBrowserTask(
-  task:     string,
-  options:  { headless?: boolean; maxSteps?: number; variables?: Record<string, any> } = {},
+	task: string,
+	options: {
+		headless?: boolean;
+		maxSteps?: number;
+		variables?: Record<string, { value: string; description?: string }>;
+	} = {},
 ): Promise<BrowserTaskResult> {
-  const { headless = false, maxSteps = 20 } = options;
+	const { headless = false, maxSteps = 20, variables = {} } = options;
 
-  const instanceId = await ensureAshleyInstance(headless);
+	// Substitute %placeholder% values before the task reaches the LLM.
+	// This keeps sensitive values (passwords, tokens) out of the model context.
+	const resolvedTask = Object.entries(variables).reduce(
+		(t, [key, v]) => t.replaceAll(`%${key}%`, v.value),
+		task,
+	);
 
-  const apiKey = process.env.PROVIDER_API_KEY ?? process.env.GROQ_API_KEY;
-  const client  = new OpenAI({ apiKey: apiKey ?? "dummy", baseURL: BROWSER_RESPONSES_BASE_URL });
+	const inst = await getAshleyInstance(headless);
+	if (!inst) {
+		return { text: "Could not start or find the Ashley browser instance.", model: BROWSER_TASK_MODEL, success: false };
+	}
 
-  const instructions =
-    `You control Ashley's personal Chrome browser via PinchTab tools.\n` +
-    `Ashley's browser profile is already authenticated for sites she uses regularly.\n` +
-    `Use pinchtab__snapshot to see the page before acting. Use stable element refs (e.g. e5) — not coordinates.\n` +
-    (instanceId ? `Active instance ID: ${instanceId}\n` : "") +
-    `Complete the task accurately. If login or credentials are needed and unavailable, report clearly.`;
+	const instance = new PinchTabInstance(inst.url, pinchtabHeaders());
 
-  const response = await (client.responses.create as any)({
-    model:        BROWSER_TASK_MODEL,
-    input:        task,
-    instructions,
-    tools: [{
-      type:             "mcp",
-      server_label:     "pinchtab",
-      server_url:       PINCHTAB_MCP_URL,
-      require_approval: "never",
-    }],
-    temperature: 0.3,
-    top_p:       0.8,
-  });
+	const systemPrompt =
+		`You control Ashley's personal Chrome browser via the provided tools.\n` +
+		`Ashley's browser profile is already authenticated for sites she uses regularly.\n` +
+		`Always call snapshot first to see the current page state before acting.\n` +
+		`Use element refs from snapshot (e.g. "e5") when clicking or typing — never guess refs.\n` +
+		`If you need to find an element, use the find tool.\n` +
+		`Instance ID: ${inst.id}`;
 
-  const outputText = (response as any).output_text;
-  return {
-    text:    outputText ?? "(no output)",
-    model:   BROWSER_TASK_MODEL,
-    success: !!outputText
-  };}
+	const messages: any[] = [{ role: "user", content: resolvedTask }];
+
+	for (let step = 0; step < maxSteps; step++) {
+		const resp = await callProviderWithModel(
+			BROWSER_TASK_MODEL,
+			systemPrompt,
+			messages,
+			BROWSER_TOOLS,
+		);
+
+		if (resp.toolCalls.length === 0) {
+			return { text: resp.text ?? "(no output)", model: BROWSER_TASK_MODEL, success: !!resp.text };
+		}
+
+		messages.push({
+			role: "assistant",
+			content: resp.text || "",
+			tool_calls: resp.toolCalls.map((tc) => ({
+				id: tc.id,
+				type: "function",
+				function: { name: tc.name, arguments: JSON.stringify(tc.input) },
+			})),
+		});
+
+		for (const tc of resp.toolCalls) {
+			let output: string;
+			try {
+				output = await dispatchBrowserTool(tc.name, tc.input as Record<string, any>, instance);
+			} catch (e) {
+				if (e instanceof UserInputRequired) {
+					// Return the question to the outer agent — Chrome stays open on the current page.
+					// The user responds, Ashley calls browser_task again, and the agent resumes by
+					// snapshotting the page it left open.
+					return { text: e.question, model: BROWSER_TASK_MODEL, success: false };
+				}
+				output = JSON.stringify({ error: String(e) });
+			}
+			messages.push({ role: "tool", tool_call_id: tc.id, content: output });
+		}
+	}
+
+	return { text: "Max steps reached without a final answer.", model: BROWSER_TASK_MODEL, success: false };
+}

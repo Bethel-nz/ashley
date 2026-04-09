@@ -1,4 +1,5 @@
 // ashley-core/src/main.rs
+mod constants;
 mod ipc;
 mod memory;
 mod worker;
@@ -16,6 +17,12 @@ use tokio::sync::Mutex;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Load environment variables from .env file if it exists
+    if let Err(_) = dotenvy::dotenv() {
+        // Only log if not a "not found" error, or if we want to be explicit
+        // eprintln!("[startup] No .env file found or error loading it: {e}");
+    }
+
     let data_dir = std::env::var("ASHLEY_DATA_DIR")
         .unwrap_or_else(|_| format!("{}/.ashley", std::env::var("HOME").unwrap()));
     std::fs::create_dir_all(&data_dir)?;
@@ -27,6 +34,10 @@ async fn main() -> Result<()> {
     if let Err(e) = vision::clip::ensure_clip_models().await {
         eprintln!("[startup] CLIP model download failed — vision will use lex-only: {e}");
     }
+
+    // Warm the CLIP model into memory in the background so observe_screen
+    // doesn't stall on first use.
+    tokio::spawn(vision::clip::preload());
 
     // Open Aurora
     let db = Aurora::with_config(AuroraConfig {
@@ -44,11 +55,13 @@ async fn main() -> Result<()> {
     let memvid_path = format!("{}/memory.mv2", data_dir);
     let memvid = Arc::new(Mutex::new(MemvidStore::open_or_create(&memvid_path)?));
 
-    // Summarizer LLM config — mirrors the agent's PROVIDER_* vars
+    // Summarizer LLM config — uses MODEL_SUMMARIZER (cheap model), not the main agent model.
+    // Override via ASHLEY_SUMMARIZER_MODEL if needed.
     let api_key  = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
-    let model    = std::env::var("PROVIDER_MODEL").unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
+    let model    = std::env::var("ASHLEY_SUMMARIZER_MODEL")
+        .unwrap_or_else(|_| constants::MODEL_SUMMARIZER.into());
     let base_url = std::env::var("PROVIDER_BASE_URL")
-        .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
+        .unwrap_or_else(|_| constants::GROQ_CHAT_URL.into());
 
     // Build AppState FIRST so hooks worker can push events through conn_tx.
     // conn_tx starts as None (no client connected) — hooks push is a no-op until IPC connects.
@@ -125,7 +138,7 @@ async fn main() -> Result<()> {
                 }
                 let next = Job::new("run_hooks")
                     .with_timeout(30)
-                    .scheduled_at(chrono::Utc::now() + chrono::Duration::minutes(1));
+                    .scheduled_at(chrono::Utc::now() + chrono::Duration::seconds(15));
                 if let Err(e) = workers.enqueue(next).await {
                     eprintln!("hooks re-enqueue error: {e}");
                 }
