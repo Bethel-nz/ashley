@@ -1,0 +1,40 @@
+# Private strategy docs and local tracking (not for open-source repo)
+.claude/x1-strategy.md
+.claude/growth-strategy.md
+.claude/x-threads.md
+.claude/extension-stats/
+docs/marketing/
+docs/demo/node_modules/
+docs/demo/.remotion/
+
+# Build artifacts
+target/
+node_modules/
+dist/
+
+# Environment
+.env
+.env.*
+
+# OS
+.DS_Store
+
+# Audio temp files
+*.wav
+*.mp3
+*.m4a
+
+# Exception: bundled demo asset (include_bytes! at compile time)
+!crates/assets/demo.wav
+
+# Whisper models (large, downloaded locally)
+models/
+
+# Dolt database files (added by bd init)
+.dolt/
+*.db
+Minutes.app
+minutes.mcpb
+.gstack/
+tauri/src-tauri/bin/system_audio_record
+tauri/src-tauri/bin/system_audio_record-*
