@@ -1,6 +1,10 @@
 // ashley-agent/src/tests/prompt.test.ts
 import { describe, expect, it } from "bun:test";
-import { buildCoreProfileBlock, buildMemoryBlock, loadSystemPrompt } from "../prompt";
+import {
+	buildCoreProfileBlock,
+	buildMemoryBlock,
+	loadSystemPrompt,
+} from "../prompt";
 
 describe("buildCoreProfileBlock", () => {
 	it("renders identity facts", () => {
@@ -20,7 +24,9 @@ describe("buildCoreProfileBlock", () => {
 
 	it("returns empty string when no visible facts", () => {
 		expect(buildCoreProfileBlock([])).toBe("");
-		expect(buildCoreProfileBlock([{ key: "last_session_at", value: "x" }])).toBe("");
+		expect(
+			buildCoreProfileBlock([{ key: "last_session_at", value: "x" }]),
+		).toBe("");
 	});
 });
 
@@ -46,7 +52,9 @@ describe("buildMemoryBlock", () => {
 		const bigText = "x".repeat(10_000);
 		const recall = {
 			facts: [],
-			episodes: [{ text: bigText, session_id: "s1", timestamp: "2026-04-01T10:00:00Z" }],
+			episodes: [
+				{ text: bigText, session_id: "s1", timestamp: "2026-04-01T10:00:00Z" },
+			],
 		};
 		const block = buildMemoryBlock(recall, 100);
 		// 100 tokens * 4 chars/token = 400 chars max

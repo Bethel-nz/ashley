@@ -10,6 +10,8 @@ function makeMockBridge(): AshleyBridge {
 			if (req.op === "recall")
 				return { ok: true, data: { facts: [], episodes: [] } };
 			if (req.op === "get_core_profile") return { ok: true, data: [] };
+			if (req.op === "get_personality_profile") return { ok: true, data: [] };
+			if (req.op === "get_agenda") return { ok: true, data: [] };
 			if (req.op === "append_turn") return { ok: true, data: { id: "t1" } };
 			if (req.op === "fetch_recent_turns") return { ok: true, data: [] };
 			return { ok: true, data: {} };
@@ -38,7 +40,7 @@ describe("AgentLoop", () => {
 
 		const result = await loop.turn("hi ashley");
 		expect(result).toBe("Hello there!");
-		expect((bridge.send as any).mock.calls.length).toBe(3); // recall + get_core_profile (parallel) + append_turn
+		expect((bridge.send as any).mock.calls.length).toBe(5); // recall + get_core_profile + get_agenda + get_personality_profile + append_turn
 	});
 
 	it("dispatches multiple tool calls concurrently", async () => {
@@ -107,7 +109,7 @@ describe("AgentLoop", () => {
 	it("executes correct_fact when the LLM issues a correction", async () => {
 		const bridge = makeMockBridge();
 		const registry = new ToolRegistry();
-		
+
 		// Register a dummy correct_fact tool
 		let correctedKey = "";
 		let correctedValue = "";
@@ -120,7 +122,7 @@ describe("AgentLoop", () => {
 				correctedKey = input.key as string;
 				correctedValue = input.new_value as string;
 				return { ok: true };
-			}
+			},
 		});
 
 		let call = 0;
@@ -133,11 +135,21 @@ describe("AgentLoop", () => {
 				if (call === 1) {
 					return {
 						text: "Got it, updating your deadline.",
-						toolCalls: [{ id: "c1", name: "correct_fact", input: { key: "deadline", new_value: "Thursday" } }],
-						stopReason: "tool_use"
+						toolCalls: [
+							{
+								id: "c1",
+								name: "correct_fact",
+								input: { key: "deadline", new_value: "Thursday" },
+							},
+						],
+						stopReason: "tool_use",
 					};
 				}
-				return { text: "I've updated your deadline to Thursday.", toolCalls: [], stopReason: "end_turn" };
+				return {
+					text: "I've updated your deadline to Thursday.",
+					toolCalls: [],
+					stopReason: "end_turn",
+				};
 			},
 			approve: async () => true,
 		});

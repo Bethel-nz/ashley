@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "node:fs";
-import type { Server, Socket } from "bun";
 import { decode, encode } from "@msgpack/msgpack";
+import type { Socket, UnixSocketListener } from "bun";
 import { AshleyBridge } from "../bridge";
 import { PlanExecutor } from "../executor";
 import { registerBuiltins } from "../tools/builtin";
@@ -10,7 +10,7 @@ import { ToolRegistry } from "../tools/registry";
 const TEST_SOCKET = "/tmp/ashley-notify-test.sock";
 
 // Mock server that mimics the Rust side's notify handling — uses Bun.listen()
-function startMockServer(): Server {
+function startMockServer(): UnixSocketListener<{ buf: Buffer }> {
 	return Bun.listen<{ buf: Buffer }>({
 		unix: TEST_SOCKET,
 		socket: {
@@ -48,7 +48,7 @@ function startMockServer(): Server {
 }
 
 describe("Notify Tool (Agent Side)", () => {
-	let server: Server;
+	let server: UnixSocketListener<{ buf: Buffer }>;
 	let bridge: AshleyBridge;
 	let registry: ToolRegistry;
 
