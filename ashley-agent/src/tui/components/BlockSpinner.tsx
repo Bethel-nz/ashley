@@ -1,29 +1,22 @@
-import { For, createSignal, onCleanup, onMount } from "solid-js";
-
-const dotCount = 5;
+import { createSignal, onMount, For } from "solid-js";
 
 export function BlockSpinner(props: { color?: string }) {
 	const [frame, setFrame] = createSignal(0);
-	let timer: Timer | undefined;
+	const blocks = [" ", "▃", "▄", "▅", "▆", "▇", "█", "▇", "▆", "▅", "▄", "▃"];
 
 	onMount(() => {
-		timer = setInterval(() => {
-			setFrame((current) => (current + 1) % dotCount);
-		}, 140);
+		const timer = setInterval(() => {
+			setFrame((f) => (f + 1) % blocks.length);
+		}, 80);
+		return () => clearInterval(timer);
 	});
-
-	onCleanup(() => {
-		if (timer) clearInterval(timer);
-	});
-
-	const dots = Array.from({ length: dotCount }, (_, index) => index);
 
 	return (
-		<box flexDirection="column" gap={0} alignItems="center">
-			<For each={dots}>
-				{(index) => (
-					<text color={index === frame() ? (props.color ?? "#E5E5E5") : "#404040"}>
-						{index === frame() ? "●" : "·"}
+		<box flexDirection="row" gap={0}>
+			<For each={blocks}>
+				{(b, index) => (
+					<text color={index() === frame() ? (props.color ?? "#FFFFFF") : "#737373"}>
+						{b}
 					</text>
 				)}
 			</For>

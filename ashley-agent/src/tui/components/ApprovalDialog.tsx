@@ -1,50 +1,55 @@
 import { Show, For } from "solid-js";
 import { useTui } from "../context";
+import { useKeyboard } from "@opentui/solid";
+import { TextAttributes } from "@opentui/core";
 
 export function ApprovalDialog() {
-	const { state } = useTui();
+	const { state, actions } = useTui();
+
+	useKeyboard((key) => {
+		if (!state.pendingApproval) return;
+		
+		if (key.name === "y") {
+			key.preventDefault();
+			actions.resolveApproval(true);
+		} else if (key.name === "n") {
+			key.preventDefault();
+			actions.resolveApproval(false);
+		}
+	});
 
 	return (
 		<Show when={state.pendingApproval}>
 			<box
 				flexDirection="column"
 				border
-				borderColor="#D4D4D4"
-				paddingX={2}
-				paddingY={1}
+				borderColor="#FFFFFF"
+				padding={1}
 				gap={1}
 				position="absolute"
-				top="32%"
-				left="20%"
-				right="20%"
-				backgroundColor="#0B0B0B"
+				bottom={4}
+				left="10%"
+				right="35%"
+				backgroundColor="#000000"
 			>
 				<box flexDirection="row" gap={1} alignItems="center">
-					<text color="#F5F5F5">
+					<text color="#FFFFFF">
 						<b>{"APPROVAL REQUIRED"}</b>
 					</text>
-					<text color="#A3A3A3">
+					<text color="#737373" attributes={TextAttributes.DIM}>
 						{state.pendingApproval?.name}
 					</text>
 				</box>
 
 				<Show when={state.pendingApproval?.input}>
-					<box
-						flexDirection="column"
-						gap={0}
-						paddingX={1}
-						paddingY={1}
-						border
-						borderColor="#404040"
-						backgroundColor="#171717"
-					>
+					<box flexDirection="column" gap={0} paddingLeft={2} borderLeft borderColor="#737373">
 						<For
 							each={Object.entries(state.pendingApproval?.input ?? {})}
 						>
 							{([key, value]) => (
 								<box flexDirection="row" gap={1}>
-									<text color="#737373">{key}:</text>
-									<text color="#E5E5E5" wrap>
+									<text color="#737373" attributes={TextAttributes.DIM}>{key}:</text>
+									<text color="#FFFFFF" wrap>
 										{JSON.stringify(value).slice(0, 100)}
 									</text>
 								</box>
@@ -55,16 +60,12 @@ export function ApprovalDialog() {
 
 				<box flexDirection="row" gap={2} marginTop={1}>
 					<box flexDirection="row" gap={1}>
-						<text color="#F5F5F5"><b>{"Y"}</b></text>
-						<text color="#A3A3A3">{"approve"}</text>
+						<text color="#FFFFFF"><b>{"[Y]"}</b></text>
+						<text color="#FFFFFF">{"Approve"}</text>
 					</box>
 					<box flexDirection="row" gap={1}>
-						<text color="#F5F5F5"><b>{"N"}</b></text>
-						<text color="#A3A3A3">{"deny"}</text>
-					</box>
-					<box flexDirection="row" gap={1}>
-						<text color="#737373">{"Esc"}</text>
-						<text color="#737373">{"cancel"}</text>
+						<text color="#FFFFFF"><b>{"[N]"}</b></text>
+						<text color="#FFFFFF">{"Deny"}</text>
 					</box>
 				</box>
 			</box>

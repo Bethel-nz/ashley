@@ -3,7 +3,7 @@ import { TextAttributes } from "@opentui/core";
 import { useTimeline } from "@opentui/solid";
 import { useTui } from "../context";
 
-function ThinkingShimmer() {
+function InlineShimmer(props: { text: string }) {
 	const [opacity, setOpacity] = createSignal(1);
 	const timeline = useTimeline({
 		duration: 1000,
@@ -35,7 +35,7 @@ function ThinkingShimmer() {
 
 	return (
 		<text color="#FFFFFF" style={{ opacity: opacity() }}>
-			{"..."}
+			<b>{props.text}</b>
 		</text>
 	);
 }
@@ -54,8 +54,8 @@ export function ChatPanel() {
 			backgroundColor="#000000"
 		>
 			<box marginBottom={1}>
-				<text color="#475569" attributes={TextAttributes.DIM}>
-					{`connected to ${state.socket} · type / for slash commands, ctrl-<letter> for tabs`}
+				<text color="#737373" attributes={TextAttributes.DIM}>
+					{`connected to ${state.socket} · type / for commands, ctrl-<letter> for tabs`}
 				</text>
 			</box>
 
@@ -64,20 +64,20 @@ export function ChatPanel() {
 					<box flexDirection="column" gap={0} marginBottom={msg.role === "assistant" ? 1 : 0}>
 						<Show when={msg.role === "system"}>
 							<box justifyContent="center" paddingY={0}>
-								<text color="#64748B" attributes={TextAttributes.DIM}>
+								<text color="#737373" attributes={TextAttributes.DIM}>
 									<i>{`— ${msg.content} —`}</i>
 								</text>
 							</box>
 						</Show>
 
 						<Show when={msg.role === "phase"}>
-							<text color="#475569" attributes={TextAttributes.DIM}>
+							<text color="#737373" attributes={TextAttributes.DIM}>
 								{`[${msg.content}]`}
 							</text>
 						</Show>
 
 						<Show when={msg.role === "tool"}>
-							<text color="#475569" attributes={TextAttributes.DIM}>
+							<text color="#737373" attributes={TextAttributes.DIM}>
 								{`  ⤷ ${msg.content}`}
 							</text>
 						</Show>
@@ -125,7 +125,7 @@ export function ChatPanel() {
 					<text color="#FFFFFF">
 						<b>{"· ashley"}</b>
 					</text>
-					<ThinkingShimmer />
+					<InlineShimmer text="thinking..." />
 				</box>
 			</Show>
 		</box>

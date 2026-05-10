@@ -8,81 +8,40 @@ import { ApprovalDialog } from "./components/ApprovalDialog";
 import { useTui } from "./context";
 import { fmtPct } from "./utils";
 
-function LetterShimmer() {
-	const text = "ASHLEY";
-	const [opacities, setOpacities] = createSignal(text.split("").map(() => 1));
-	const timeline = useTimeline({
-		duration: 2000,
-		loop: true,
-		autoplay: true,
-	});
-
-	onMount(() => {
-		text.split("").forEach((_, i) => {
-			const start = (i / text.length) * 2000;
-			timeline.add(
-				{ opacity: 1 },
-				{
-					opacity: 0.2,
-					duration: 400,
-					ease: "easeInOutQuad",
-					onUpdate: (anim) => {
-						setOpacities((prev) => {
-							const next = [...prev];
-							next[i] = anim.targets[0].opacity;
-							return next;
-						});
-					},
-				},
-				start
-			);
-			timeline.add(
-				{ opacity: 0.2 },
-				{
-					opacity: 1,
-					duration: 400,
-					ease: "easeInOutQuad",
-					onUpdate: (anim) => {
-						setOpacities((prev) => {
-							const next = [...prev];
-							next[i] = anim.targets[0].opacity;
-							return next;
-						});
-					},
-				},
-				start + 400
-			);
-		});
-	});
-
-	return (
-		<box flexDirection="row">
-			<For each={text.split("")}>
-				{(char, i) => (
-					<text color="#FFFFFF" style={{ opacity: opacities()[i()] }}>
-						<b>{char}</b>
-					</text>
-				)}
-			</For>
-		</box>
-	);
-}
-
 export function App() {
 	const { state, actions } = useTui();
+
+	const model = () => {
+		const raw = state.model || "openai/gpt-oss-120b";
+		return raw.replace(/^openai\//, "").replace(/^meta-llama\//, "");
+	};
+
+	const turn = () => state.messages.filter((msg) => msg.role === "user").length;
 
 	useKeyboard((key) => {
 		if (key.ctrl) {
 			const char = key.name.toLowerCase();
+			
+			// Toggle Inspector with Ctrl+B
+			if (char === "b") {
+				key.preventDefault();
+				actions.toggleInspector();
+				return;
+			}
+
+			// Switch Tabs with Ctrl+<Letter>
 			const tab = TABS.find((t) => t.label[0] === char);
 			if (tab) {
 				key.preventDefault();
 				actions.setInspectorTab(tab.id as any);
+				return;
 			}
 			
+			// Reset with Ctrl+N
 			if (char === "n") {
 				key.preventDefault();
 				actions.reset();
+				return;
 			}
 		}
 	});
@@ -100,70 +59,80 @@ export function App() {
 				flexDirection="row" 
 				justifyContent="spaceBetween" 
 				paddingX={1} 
-				backgroundColor="#000000"
-				borderBottom
-				borderColor="#334155"
+				backgroundColor="#0A0A0A"
+				height={1}
+				alignItems="center"
 			>
 				<box flexDirection="row" gap={1}>
-					<LetterShimmer />
-					<text color="#475569">{"|"}</text>
-					<text color="#FFFFFF">{state.cwd}</text>
-					<text color="#475569">{"|"}</text>
-					<text color="#FFFFFF">{`turn ${state.turn}`}</text>
-					<text color="#475569">{"|"}</text>
-					<text color="#FFFFFF">{state.model}</text>
+					<text color="#FFFFFF"><b>{"ASHLEY"}</b></text>
+					<text color="#404040">{"|"}</text>
+					<text color="#FFFFFF">{`turn ${turn()}`}</text>
+					<text color="#404040">{"|"}</text>
+					<text color="#D4D4D4">{model()}</text>
 				</box>
-				<box flexDirection="row" gap={2}>
+				<box flexDirection="row" gap={1}>
 					<box flexDirection="row">
-						<text color="#64748B" attributes={TextAttributes.DIM}>{"EU="}</text>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"EU="}</text>
 						<text color="#FFFFFF">{fmtPct(state.metrics.eu)}</text>
 					</box>
 					<box flexDirection="row">
-						<text color="#64748B" attributes={TextAttributes.DIM}>{"val="}</text>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"val="}</text>
 						<text color="#FFFFFF">{fmtPct(state.metrics.valence)}</text>
 					</box>
 					<box flexDirection="row">
-						<text color="#64748B" attributes={TextAttributes.DIM}>{"aro="}</text>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"aro="}</text>
 						<text color="#FFFFFF">{fmtPct(state.metrics.arousal)}</text>
 					</box>
 					<box flexDirection="row">
-						<text color="#64748B" attributes={TextAttributes.DIM}>{"C_int="}</text>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"C_int="}</text>
 						<text color="#FFFFFF">{state.metrics.cInt.toFixed(2)}</text>
 					</box>
 				</box>
 			</box>
 
-			{/* REPL (Top 50%) */}
-			<box flexDirection="column" flexBasis="50%" borderBottom borderColor="#FFFFFF">
+			{/* REPL (Top) */}
+			<box 
+				flexDirection="column" 
+				flexGrow={1} 
+				flexBasis="0" 
+				border={state.inspectorVisible ? true : undefined} 
+				borderColor="#404040"
+			>
 				<ChatPanel />
 				<InputPanel />
 			</box>
 
-			{/* Inspector (Bottom 50%) */}
-			<box flexDirection="column" flexBasis="50%">
-				<Inspector />
-			</box>
+			{/* Inspector (Bottom) */}
+			<Show when={state.inspectorVisible}>
+				<box flexDirection="column" flexBasis="50%">
+					<Inspector />
+				</box>
+			</Show>
 
 			{/* Bottom Keybar */}
 			<box 
 				flexDirection="row" 
 				justifyContent="spaceBetween" 
-				paddingX={1} 
-				backgroundColor="#000000"
-				borderTop
-				borderColor="#334155"
+				paddingX={2} 
+				backgroundColor="#0A0A0A"
+				height={1}
+				alignItems="center"
 			>
 				<box flexDirection="row" gap={2}>
+					<box flexDirection="row" gap={1}>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"^b"}</text>
+						<text color="#FFFFFF">{state.inspectorVisible ? "hide" : "show"}</text>
+					</box>
 					{TABS.map(t => (
 						<box flexDirection="row" gap={1}>
-							<text color="#64748B" attributes={TextAttributes.DIM}>{`^${t.label[0]}`}</text>
+							<text color="#737373" attributes={TextAttributes.DIM}>{`^${t.label[0]}`}</text>
 							<text color="#FFFFFF">{t.label}</text>
 						</box>
 					))}
 				</box>
 				<box flexDirection="row" gap={2}>
-					<text color="#64748B">{`idle in ${state.idle.nextFire}`}</text>
-					<text color="#64748B">{`plan: 4/7`}</text>
+					<text color="#737373">{`idle in ${state.idle.nextFire}`}</text>
+					<text color="#737373">{`plan: 4/7`}</text>
 					<text color="#FFFFFF" attributes={TextAttributes.BLINK}>{"█"}</text>
 				</box>
 			</box>

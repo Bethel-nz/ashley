@@ -1,4 +1,4 @@
-import { Show, createMemo } from "solid-js";
+import { Switch, Match } from "solid-js";
 import { TextAttributes } from "@opentui/core";
 import { useTui } from "../context";
 import { StateTab } from "./tabs/StateTab";
@@ -20,18 +20,6 @@ export const TABS = [
 export function Inspector() {
 	const { state, actions } = useTui();
 
-	const ActiveTab = createMemo(() => {
-		switch (state.inspectorTab) {
-			case "state": return StateTab;
-			case "plan": return PlanTab;
-			case "memory": return MemoryTab;
-			case "tools": return ToolsTab;
-			case "idle": return IdleTab;
-			case "prompt": return PromptTab;
-			default: return StateTab;
-		}
-	});
-
 	return (
 		<box flexDirection="column" flexGrow={1} backgroundColor="#000000">
 			{/* Tab Header */}
@@ -46,23 +34,51 @@ export function Inspector() {
 						onClick={() => actions.setInspectorTab(t.id)}
 					>
 						<text color={state.inspectorTab === t.id ? "#000000" : "#FFFFFF"}>
-							{state.inspectorTab !== t.id ? `^${t.label[0]} ` : ""}
-							<b>{t.label}</b>
+							<b>
+								{state.inspectorTab !== t.id ? `^${t.label[0]} ` : ""}
+								{t.label}
+							</b>
 						</text>
 					</box>
 				))}
 				<box flexGrow={1} />
 				<box paddingX={1}>
-					<text color="#64748B" attributes={TextAttributes.DIM}>
+					<text color="#737373" attributes={TextAttributes.DIM}>
 						<i>{`inspecting ${state.inspectorTab}`}</i>
 					</text>
 				</box>
 			</box>
 
 			{/* Tab Body */}
-			<box flexGrow={1} overflow="scroll" padding={1}>
-				<ActiveTab />
-			</box>
+			<scrollbox
+				flexGrow={1}
+				minHeight={0}
+				stickyScroll={false}
+				viewportCulling
+				backgroundColor="#000000"
+				padding={1}
+			>
+				<Switch>
+					<Match when={state.inspectorTab === "state"}>
+						<StateTab />
+					</Match>
+					<Match when={state.inspectorTab === "plan"}>
+						<PlanTab />
+					</Match>
+					<Match when={state.inspectorTab === "memory"}>
+						<MemoryTab />
+					</Match>
+					<Match when={state.inspectorTab === "idle"}>
+						<IdleTab />
+					</Match>
+					<Match when={state.inspectorTab === "prompt"}>
+						<PromptTab />
+					</Match>
+					<Match when={true}>
+						<ToolsTab />
+					</Match>
+				</Switch>
+			</scrollbox>
 		</box>
 	);
 }
