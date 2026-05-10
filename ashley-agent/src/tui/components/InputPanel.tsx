@@ -67,7 +67,7 @@ export function InputPanel() {
 					color="#FFFFFF"
 					onChange={(value) => actions.setInput(value)}
 					onSubmit={handleSubmit}
-					placeholder="Speak your intent."
+					placeholder="Ready for instructions..."
 					focused={!state.pendingApproval}
 				/>
 			</box>

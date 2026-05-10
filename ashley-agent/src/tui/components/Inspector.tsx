@@ -46,9 +46,7 @@ export function Inspector() {
 						onClick={() => actions.setInspectorTab(t.id)}
 					>
 						<text color={state.inspectorTab === t.id ? "#000000" : "#FFFFFF"}>
-							<Show when={state.inspectorTab !== t.id}>
-								<text color="#64748B" attributes={TextAttributes.DIM}>{`^${t.label[0]} `}</text>
-							</Show>
+							{state.inspectorTab !== t.id ? `^${t.label[0]} ` : ""}
 							<b>{t.label}</b>
 						</text>
 					</box>
