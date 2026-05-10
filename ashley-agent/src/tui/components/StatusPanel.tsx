@@ -1,54 +1,7 @@
 import { Show, For, createSignal, onMount, createEffect } from "solid-js";
 import { TextAttributes } from "@opentui/core";
-import { useTimeline } from "@opentui/solid";
 import { useTui } from "../context";
 import "opentui-spinner/solid";
-
-function AnimatedLogo(props: { mode: string }) {
-	const [opacity, setOpacity] = createSignal(1);
-	const timeline = useTimeline({
-		duration: 1000,
-		loop: true,
-		autoplay: false,
-	});
-
-	onMount(() => {
-		timeline.add(
-			{ opacity: 1 },
-			{
-				opacity: 0.3,
-				duration: 500,
-				ease: "easeInOutQuad",
-				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
-			}
-		);
-		timeline.add(
-			{ opacity: 0.3 },
-			{
-				opacity: 1,
-				duration: 500,
-				ease: "easeInOutQuad",
-				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
-			},
-			500
-		);
-	});
-
-	createEffect(() => {
-		if (props.mode === "thinking") {
-			timeline.play();
-		} else {
-			timeline.pause();
-			setOpacity(1);
-		}
-	});
-
-	return (
-		<box style={{ opacity: opacity() }}>
-			<ascii_font font="tiny" text="ASHLEY" color="#FFFFFF" />
-		</box>
-	);
-}
 
 function StatusBadge(props: { label: string; value: string; color?: string }) {
 	return (
@@ -56,7 +9,7 @@ function StatusBadge(props: { label: string; value: string; color?: string }) {
 			<text color="#64748B" attributes={TextAttributes.DIM}>
 				<b>{props.label.toUpperCase()}</b>
 			</text>
-			<text color={props.color ?? "#F8FAFC"}>{props.value}</text>
+			<text color="#FFFFFF">{props.value}</text>
 		</box>
 	);
 }
@@ -69,13 +22,16 @@ export function StatusPanel() {
 			flexDirection="column"
 			backgroundColor="#000000"
 			borderLeft
-			borderColor="#334155"
+			borderColor="#FFFFFF"
 			padding={1}
 			gap={1}
 			width="25%"
 			height="100%"
 		>
-			<AnimatedLogo mode={state.mode} />
+			<box height={5} justifyContent="center" alignItems="center">
+				<ascii_font font="tiny" text="ASHLEY" color="#FFFFFF" />
+			</box>
+			
 			<text color="#64748B">
 				<b>{"CORE v1.0"}</b>
 			</text>
@@ -85,14 +41,13 @@ export function StatusPanel() {
 					<Show when={state.mode === "thinking"}>
 						<spinner name="dots" color="#FFFFFF" />
 					</Show>
-					<StatusBadge label="status" value={state.mode} color="#FFFFFF" />
+					<StatusBadge label="status" value={state.mode} />
 				</box>
 
 				<Show when={state.voiceEnabled}>
 					<StatusBadge
 						label="voice"
 						value={state.voiceState}
-						color="#FFFFFF"
 					/>
 				</Show>
 			</box>
@@ -124,7 +79,7 @@ export function StatusPanel() {
 
 			<box flexGrow={1} />
 
-			<box flexDirection="column" gap={0} borderTop borderColor="#334155" paddingTop={1}>
+			<box flexDirection="column" gap={0} borderTop borderColor="#FFFFFF" paddingTop={1}>
 				<box flexDirection="row" gap={1}>
 					<text color="#64748B">{"^D"}</text>
 					<text color="#FFFFFF">{"debug"}</text>

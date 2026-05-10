@@ -1,24 +1,19 @@
-import { Show, For, createSignal, createEffect } from "solid-js";
-import { useTimeline } from "@opentui/solid";
+import { Show, For } from "solid-js";
 import { useTui } from "../context";
+import { useKeyboard } from "@opentui/solid";
 
 export function ApprovalDialog() {
-	const { state } = useTui();
-	const [opacity, setOpacity] = createSignal(0);
-	const timeline = useTimeline({
-		duration: 200,
-	});
+	const { state, actions } = useTui();
 
-	createEffect(() => {
-		if (state.pendingApproval) {
-			timeline.add({ opacity: 0 }, {
-				opacity: 1,
-				duration: 200,
-				ease: "easeOutQuad",
-				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
-			});
-		} else {
-			setOpacity(0);
+	useKeyboard((key) => {
+		if (!state.pendingApproval) return;
+		
+		if (key.name === "y") {
+			key.preventDefault();
+			actions.approveTool();
+		} else if (key.name === "n") {
+			key.preventDefault();
+			actions.denyTool();
 		}
 	});
 
@@ -31,11 +26,10 @@ export function ApprovalDialog() {
 				padding={1}
 				gap={1}
 				position="absolute"
-				bottom={2}
-				left={4}
-				width={60}
+				bottom={4}
+				left="10%"
+				right="35%"
 				backgroundColor="#000000"
-				style={{ opacity: opacity() }}
 			>
 				<box flexDirection="row" gap={1} alignItems="center">
 					<text color="#FFFFFF">
@@ -47,7 +41,7 @@ export function ApprovalDialog() {
 				</box>
 
 				<Show when={state.pendingApproval?.input}>
-					<box flexDirection="column" gap={0} paddingLeft={2} borderLeft borderColor="#334155">
+					<box flexDirection="column" gap={0} paddingLeft={2} borderLeft borderColor="#64748B">
 						<For
 							each={Object.entries(state.pendingApproval?.input ?? {})}
 						>
@@ -66,11 +60,11 @@ export function ApprovalDialog() {
 				<box flexDirection="row" gap={2} marginTop={1}>
 					<box flexDirection="row" gap={1}>
 						<text color="#FFFFFF"><b>{"[Y]"}</b></text>
-						<text color="#64748B">{"Approve"}</text>
+						<text color="#FFFFFF">{"Approve"}</text>
 					</box>
 					<box flexDirection="row" gap={1}>
 						<text color="#FFFFFF"><b>{"[N]"}</b></text>
-						<text color="#64748B">{"Deny"}</text>
+						<text color="#FFFFFF">{"Deny"}</text>
 					</box>
 				</box>
 			</box>
