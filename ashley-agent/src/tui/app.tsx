@@ -1,5 +1,5 @@
-import { useKeyboard } from "@opentui/solid";
-import { Show } from "solid-js";
+import { useKeyboard, useTimeline } from "@opentui/solid";
+import { Show, createSignal, onMount, For } from "solid-js";
 import { TextAttributes } from "@opentui/core";
 import { ChatPanel } from "./components/ChatPanel";
 import { InputPanel } from "./components/InputPanel";
@@ -7,6 +7,66 @@ import { Inspector, TABS } from "./components/Inspector";
 import { ApprovalDialog } from "./components/ApprovalDialog";
 import { useTui } from "./context";
 import { fmtPct } from "./utils";
+
+function LetterShimmer() {
+	const text = "ASHLEY";
+	const [opacities, setOpacities] = createSignal(text.split("").map(() => 1));
+	const timeline = useTimeline({
+		duration: 2000,
+		loop: true,
+		autoplay: true,
+	});
+
+	onMount(() => {
+		text.split("").forEach((_, i) => {
+			const start = (i / text.length) * 2000;
+			timeline.add(
+				{ opacity: 1 },
+				{
+					opacity: 0.2,
+					duration: 400,
+					ease: "easeInOutQuad",
+					onUpdate: (anim) => {
+						setOpacities((prev) => {
+							const next = [...prev];
+							next[i] = anim.targets[0].opacity;
+							return next;
+						});
+					},
+				},
+				start
+			);
+			timeline.add(
+				{ opacity: 0.2 },
+				{
+					opacity: 1,
+					duration: 400,
+					ease: "easeInOutQuad",
+					onUpdate: (anim) => {
+						setOpacities((prev) => {
+							const next = [...prev];
+							next[i] = anim.targets[0].opacity;
+							return next;
+						});
+					},
+				},
+				start + 400
+			);
+		});
+	});
+
+	return (
+		<box flexDirection="row">
+			<For each={text.split("")}>
+				{(char, i) => (
+					<text color="#FFFFFF" style={{ opacity: opacities()[i()] }}>
+						<b>{char}</b>
+					</text>
+				)}
+			</For>
+		</box>
+	);
+}
 
 export function App() {
 	const { state, actions } = useTui();
@@ -45,7 +105,7 @@ export function App() {
 				borderColor="#334155"
 			>
 				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><b>{"ashley"}</b></text>
+					<LetterShimmer />
 					<text color="#475569">{"|"}</text>
 					<text color="#FFFFFF">{state.cwd}</text>
 					<text color="#475569">{"|"}</text>

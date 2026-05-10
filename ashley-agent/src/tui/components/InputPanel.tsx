@@ -1,4 +1,44 @@
 import { useTui } from "../context";
+import { useTimeline } from "@opentui/solid";
+import { createSignal, onMount } from "solid-js";
+import { TextAttributes } from "@opentui/core";
+
+function Cursor() {
+	const [opacity, setOpacity] = createSignal(1);
+	const timeline = useTimeline({
+		duration: 1000,
+		loop: true,
+		autoplay: true,
+	});
+
+	onMount(() => {
+		timeline.add(
+			{ opacity: 1 },
+			{
+				opacity: 0,
+				duration: 500,
+				ease: "linear",
+				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
+			}
+		);
+		timeline.add(
+			{ opacity: 0 },
+			{
+				opacity: 1,
+				duration: 500,
+				ease: "linear",
+				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
+			},
+			500
+		);
+	});
+
+	return (
+		<text color="#FFFFFF" style={{ opacity: opacity() }}>
+			<b>{"→"}</b>
+		</text>
+	);
+}
 
 export function InputPanel() {
 	const { state, actions, submitMessage } = useTui();
@@ -12,30 +52,22 @@ export function InputPanel() {
 	return (
 		<box
 			flexDirection="column"
+			borderTop
+			borderColor="#FFFFFF"
 			paddingX={2}
 			paddingY={1}
 			gap={0}
-			backgroundColor="#1F1F1F"
+			backgroundColor="#000000"
 		>
 			<box flexDirection="row" gap={1} alignItems="center">
-				<text color={state.pendingApproval ? "#525252" : "#E5E5E5"}>
-					<b>{">"}</b>
-				</text>
+				<Cursor />
 				<input
 					flexGrow={1}
 					value={state.input}
-					textColor="#F5F5F5"
-					cursorColor="#F5F5F5"
-					backgroundColor="#1F1F1F"
-					focusedBackgroundColor="#1F1F1F"
-					placeholderColor="#737373"
-					onInput={(value) => actions.setInput(value)}
+					color="#FFFFFF"
+					onChange={(value) => actions.setInput(value)}
 					onSubmit={handleSubmit}
-					placeholder={
-						state.pendingApproval
-							? "Resolve approval first: Y / N"
-							: "reply..."
-					}
+					placeholder="Speak your intent."
 					focused={!state.pendingApproval}
 				/>
 			</box>
