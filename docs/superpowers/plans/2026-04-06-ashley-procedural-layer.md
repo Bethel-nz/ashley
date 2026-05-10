@@ -16,7 +16,7 @@
 
 **Tech Stack:** Rust (aurora-db 0.5.9 AQL, `lookup` join), TypeScript/Bun (`PlanExecutor` class).
 
----
+
 
 ## File Map
 
@@ -32,7 +32,7 @@
 - `ashley-agent/src/tools/builtin.ts` — add `plan_and_run` tool
 - `ashley-agent/src/prompts/ashley.md` — teach Ashley when and how to generate plans
 
----
+
 
 ## Task 1: Schema + Rust Data Layer
 
@@ -484,7 +484,7 @@ git add ashley-core/src/memory/plans.rs ashley-core/src/memory/schema.rs \
 git commit -m "feat(memory): plans + plan_steps Aurora collections with lookup join"
 ```
 
----
+
 
 ## Task 2: IPC Ops + Handler
 
@@ -641,7 +641,7 @@ git add ashley-core/src/ipc/protocol.rs ashley-core/src/ipc/handler.rs
 git commit -m "feat(ipc): CreatePlan, GetPlan, UpdatePlanStep, CompletePlan ops"
 ```
 
----
+
 
 ## Task 3: TypeScript Plan Executor
 
@@ -873,7 +873,7 @@ git add ashley-agent/src/executor.ts ashley-agent/src/tests/executor.test.ts
 git commit -m "feat(executor): PlanExecutor — DAG step walker with Aurora state persistence"
 ```
 
----
+
 
 ## Task 4: Ashley Tool + System Prompt
 
@@ -1058,14 +1058,14 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/index.ts \
 git commit -m "feat(tools): plan_and_run — Ashley generates + executes multi-step DAG plans"
 ```
 
----
+
 
 ## Self-Review
 
 **Spec coverage:**
 
 | Requirement | Task |
-|---|---|
+|||
 | Dynamic procedure generation (Ashley creates them) | Task 4 — `plan_and_run` tool |
 | DAG execution with depends_on ordering | Task 3 — PlanExecutor |
 | State persistence per step | Tasks 1+2 — `plan_steps` + `UpdatePlanStep` |

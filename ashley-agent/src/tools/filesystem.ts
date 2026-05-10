@@ -35,7 +35,8 @@ export function registerFilesystemTools(
 		description:
 			"Search the shadow index for files by name. Returns the top matching paths. " +
 			"Call index_filesystem first if the index might be stale. " +
-			"Use when the user says 'find my X file' or 'where is the Y component'.",
+			"Use when the user says 'find my X file' or 'where is the Y component'. " +
+			"After finding a file, prefer get_file_outline to understand its structure before reading it.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -71,7 +72,10 @@ export function registerFilesystemTools(
 			"Read the contents of a file from the mapped workspace " +
 			"(~/dev, ~/Documents, ~/Downloads, ~/Music). " +
 			"Returns up to max_lines lines (default 500). " +
-			"If truncated is true in the response, ask if the user wants more.",
+			"If truncated is true in the response, ask if the user wants more. " +
+			"IMPORTANT: For large files or when you only need specific sections, " +
+			"use grep_file instead. For exploring a file's structure without reading bodies, " +
+			"use get_file_outline first.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -125,9 +129,27 @@ export function registerFilesystemTools(
 		},
 		requiresApproval: true,
 		execute: async (input) => {
+			const filePath = input.path as string;
+
+			// Safety gate: block self-modification of Ashley's source code.
+			// Extensions should use save_extension; users should never edit the agent's internals.
+			const blockedPatterns = [
+				"/ashley/ashley-agent/",
+				"/ashley/ashley-core/",
+				"/ashley-agent/src/",
+				"/ashley-core/src/",
+			];
+			if (blockedPatterns.some((p) => filePath.includes(p))) {
+				return {
+					error:
+						"Security policy: cannot modify Ashley's own source code. " +
+						"Use save_extension to write user-facing utilities, or yield_to_human for source changes.",
+				};
+			}
+
 			const resp = await bridge.send({
 				op: "write_file",
-				path: input.path as string,
+				path: filePath,
 				content: input.content as string,
 				summary: input.summary as string | undefined,
 			});

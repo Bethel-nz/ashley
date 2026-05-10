@@ -8,12 +8,12 @@
 
 **Tech Stack:** Bun, TypeScript, `bun:test`, Aurora DB (via IPC bridge), existing `callLLM` / `AshleyBridge` / `PlanExecutor` / `ToolRegistry`.
 
----
+
 
 ## File Map
 
 | File | Action | Responsibility |
-|---|---|---|
+||||
 | `ashley-agent/src/guardrails.ts` | **Create** | Central env-based config; single source of truth for all limits |
 | `ashley-agent/src/reflective.ts` | **Create** | Fact-grounded consistency checker + divergence counter |
 | `ashley-agent/src/executor.ts` | **Modify** | Add retries, timeout, max-steps, ghost-step guard, observability hooks |
@@ -23,7 +23,7 @@
 | `ashley-agent/src/tests/reflective.test.ts` | **Create** | ReflectiveModule unit tests: contradiction detection, divergence cap |
 | `.env.example` | **Modify** | Document all new guardrail env vars |
 
----
+
 
 ## Task 1: Central Guardrail Config
 
@@ -156,7 +156,7 @@ git add ashley-agent/src/guardrails.ts ashley-agent/src/tests/guardrails.test.ts
 git commit -m "feat(guardrails): central env-configurable limit config"
 ```
 
----
+
 
 ## Task 2: Harden PlanExecutor — Retries, Timeout, Max Steps, Ghost Guard
 
@@ -587,7 +587,7 @@ git add ashley-agent/src/executor.ts ashley-agent/src/tests/executor.test.ts
 git commit -m "feat(executor): retries, timeout, max-steps, ghost guard"
 ```
 
----
+
 
 ## Task 3: Reflective Module — Fact-Grounded Consistency Check
 
@@ -798,7 +798,7 @@ git add ashley-agent/src/reflective.ts ashley-agent/src/tests/reflective.test.ts
 git commit -m "feat(reflective): fact-grounded consistency checker with divergence cap"
 ```
 
----
+
 
 ## Task 4: Wire Guardrails + Reflective Into Agent Loop
 
@@ -1014,7 +1014,7 @@ git add ashley-agent/src/loop.ts ashley-agent/src/tools/builtin.ts
 git commit -m "feat(loop): wire guardrails + reflective module into agent turn"
 ```
 
----
+
 
 ## Task 5: Observability — Step Execution Order + Plan State Log
 
@@ -1060,7 +1060,7 @@ git add ashley-agent/src/executor.ts
 git commit -m "feat(executor): observability — step transition + plan completion logging"
 ```
 
----
+
 
 ## Task 6: Final Integration — Full Suite + Cargo Check
 
@@ -1092,14 +1092,14 @@ git commit -m "feat(guardrails+testing): complete guardrails, DAG tests, reflect
 - 30+ new tests covering happy path, edge cases, failure sim, resume, ghost guard"
 ```
 
----
+
 
 ## Self-Review
 
 **Spec coverage check:**
 
 | Requirement | Task |
-|---|---|
+|||
 | End-to-end DAG testing | Task 2 (executor.test.ts) |
 | Happy path | Task 2 — "runs 2-step plan to completion" |
 | Edge cases (empty plan, single step) | Task 2 — empty + single step tests |

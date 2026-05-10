@@ -1,11 +1,9 @@
-use crate::memory::{
-    memvid::MemvidStore,
-    aql_escape,
-};
-use anyhow::Result;
-use aurora_db::Aurora;
-use serde::Deserialize;
 use super::summarizer::RawTurn;
+use crate::memory::memvid::MemvidStore;
+use crate::provider::LlmProvider;
+use anyhow::Result;
+use aurora_db::{doc, Aurora};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct JournalResponse {
@@ -41,29 +39,43 @@ Conversation from today:
 pub async fn run_journal(
     db: &Aurora,
     memvid: &mut MemvidStore,
-    api_key: &str,
+    provider: &impl LlmProvider,
     model: &str,
-    base_url: &str,
 ) -> Result<()> {
     let now = chrono::Utc::now();
-    let start_of_day = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc().to_rfc3339();
+    let start_of_day = now
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| anyhow::anyhow!("failed to compute start of day"))?
+        .and_utc()
+        .to_rfc3339();
 
     // Fetch turns from today
-    let aql = format!(r#"
-        query {{
-            conversation_turns(where: {{ created_at: {{ gte: "{}" }} }}) {{
+    let aql = doc!("
+        query($start_of_day: String) {
+            conversation_turns(where: { created_at: { gte: $start_of_day } }) {
                 user_msg ashley_msg
-            }}
-        }}
-    "#, aql_escape(&start_of_day));
+            }
+        }
+    ", { "start_of_day": start_of_day });
 
     let result = db.execute(aql).await?;
     let mut raw_turns = Vec::new();
     if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {
         for doc in q.documents {
             raw_turns.push(RawTurn {
-                user: doc.data.get("user_msg").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                ashley: doc.data.get("ashley_msg").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                user: doc
+                    .data
+                    .get("user_msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                ashley: doc
+                    .data
+                    .get("ashley_msg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
     }
@@ -75,33 +87,13 @@ pub async fn run_journal(
 
     let prompt = build_journal_prompt(&raw_turns);
 
-    let client = reqwest::Client::new();
-    let body = serde_json::json!({
-        "model": model,
-        "messages": [{ "role": "user", "content": prompt }],
-        "response_format": { "type": "json_object" }
-    });
+    let content = provider.chat_json(model, &prompt).await?;
+    let journal_resp: JournalResponse = serde_json::from_str(&content)?;
 
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let resp = client
-        .post(url)
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?
-        .json::<serde_json::Value>()
-        .await?;
-
-    let content = resp["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Groq response missing content: {:?}", resp))?;
-
-    let journal_resp: JournalResponse = serde_json::from_str(content)?;
-
-    let journal_entry_str = if journal_resp.journal_entry.is_string() {
-        journal_resp.journal_entry.as_str().unwrap().to_string()
-    } else {
-        serde_json::to_string_pretty(&journal_resp.journal_entry).unwrap_or_default()
+    let journal_entry_str = match journal_resp.journal_entry.as_str() {
+        Some(entry) => entry.to_string(),
+        None => serde_json::to_string_pretty(&journal_resp.journal_entry)
+            .unwrap_or_else(|_| journal_resp.journal_entry.to_string()),
     };
 
     // Store in Memvid as mv2://journal/YYYY-MM-DD

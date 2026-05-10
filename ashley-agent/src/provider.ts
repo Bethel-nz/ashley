@@ -1,10 +1,10 @@
 // ashley-agent/src/provider.ts
 //
 // Unified LLM provider adapter.
-//   dev  (NODE_ENV != "production") → OpenAI-compatible SDK → Groq (or any OpenAI-compatible URL)
-//   prod (NODE_ENV == "production") → Anthropic SDK → Claude
 //
-// Set PROVIDER_SDK=anthropic to force Anthropic regardless of NODE_ENV.
+// OpenAICompatibleProvider works with Groq, Kimi/Moonshot, Ollama, and any
+// provider exposing OpenAI-compatible chat completions.
+// AnthropicProvider handles Claude's distinct messages/tool schema.
 
 import {
 	GROQ_CHAT_URL,
@@ -15,10 +15,57 @@ import {
 	PROVIDER_MAX_RETRIES,
 } from "./constants";
 import type { LLMResponse, ToolCall } from "./llm";
+import { Perf } from "./perf";
 
-// ── Rate-limit retry ──────────────────────────────────────────────────────────
-// Groq returns 429 with a `retry-after` header (seconds). We honour it and
-// retry up to MAX_RETRIES times before surfacing the error.
+type ProviderKind = "openai-compatible" | "anthropic";
+type ToolDef = {
+	name: string;
+	description: string;
+	input_schema: Record<string, unknown>;
+};
+
+export interface ProviderCall {
+	model: string;
+	systemPrompt: string;
+	messages: any[];
+	tools: ToolDef[];
+	onToken?: (token: string) => void;
+	maxTokens?: number;
+}
+
+export interface LLMProvider {
+	readonly kind: ProviderKind;
+	call(input: ProviderCall): Promise<LLMResponse>;
+}
+
+function normalizeAnthropicModel(model: string): string {
+	return model.startsWith("anthropic/")
+		? model.slice("anthropic/".length)
+		: model;
+}
+
+function isAnthropicModel(model: string): boolean {
+	return normalizeAnthropicModel(model).startsWith("claude-");
+}
+
+function defaultAnthropicModel(): string {
+	const explicit = process.env.ANTHROPIC_MODEL;
+	if (explicit) return normalizeAnthropicModel(explicit);
+
+	const shared = process.env.PROVIDER_MODEL;
+	if (shared && isAnthropicModel(shared)) return normalizeAnthropicModel(shared);
+
+	return MODEL_CLAUDE;
+}
+
+function resolveProviderModel(kind: ProviderKind, requestedModel: string): string {
+	if (kind !== "anthropic") return requestedModel;
+
+	const requested = normalizeAnthropicModel(requestedModel);
+	if (isAnthropicModel(requested)) return requested;
+
+	return defaultAnthropicModel();
+}
 
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 	let lastErr: any;
@@ -34,7 +81,7 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 					err?.response?.headers?.["retry-after"] ??
 					5,
 			);
-			const wait = (retryAfter + attempt) * 1000; // small backoff on top
+			const wait = (retryAfter + attempt) * 1000;
 			process.stderr.write(
 				`[provider] 429 — waiting ${retryAfter}s before retry ${attempt + 1}/${PROVIDER_MAX_RETRIES}\n`,
 			);
@@ -45,250 +92,216 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 	throw lastErr;
 }
 
-const useAnthropic =
-	process.env.PROVIDER_SDK === "anthropic" ||
-	process.env.NODE_ENV === "production";
+function shouldUseAnthropic(): boolean {
+	return (
+		process.env.PROVIDER_SDK === "anthropic" ||
+		process.env.NODE_ENV === "production"
+	);
+}
 
-// ── OpenAI-compatible (Groq, local models, etc.) ─────────────────────────────
+function openAiTools(tools: ToolDef[]) {
+	return tools.map((tool) => ({
+		type: "function",
+		function: {
+			name: tool.name,
+			description: tool.description,
+			parameters: { ...tool.input_schema, additionalProperties: false },
+		},
+	}));
+}
 
-async function callOpenAI(
-	systemPrompt: string,
-	messages: any[],
-	tools: any[],
-	onToken?: (t: string) => void,
-): Promise<LLMResponse> {
-	const { default: OpenAI } = await import("openai");
-	const client = new OpenAI({
-		apiKey: process.env.PROVIDER_API_KEY ?? "dummy",
-		baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
-	});
-	const model = process.env.PROVIDER_MODEL ?? MODEL_MAIN;
+function parseToolCalls(rawCalls: any[]): ToolCall[] {
+	return rawCalls.map((tc) => ({
+		id: tc.id,
+		name: tc.name,
+		input: JSON.parse(tc.input || "{}"),
+	}));
+}
 
-	const makeRequest = async (withTools: boolean) => {
-		// include_reasoning: false suppresses reasoning tokens (gpt-oss-120b) when tool-calling.
-		// Reasoning + tool_calls in the same chunk can corrupt argument streaming.
-		// Non-reasoning models ignore this field.
-		const params: any = {
-			model,
-			max_tokens: 4096,
-			messages: [{ role: "system", content: systemPrompt }, ...messages],
-			...(withTools && tools.length > 0
-				? {
-						tools: tools.map((t) => ({
-							type: "function",
-							function: {
-								name: t.name,
-								description: t.description,
-								parameters: { ...t.input_schema, additionalProperties: false },
-							},
-						})),
-						parallel_tool_calls: false,
-						include_reasoning: false,
+export class OpenAICompatibleProvider implements LLMProvider {
+	readonly kind = "openai-compatible" as const;
+
+	constructor(
+		private apiKey = process.env.PROVIDER_API_KEY ?? "dummy",
+		private baseURL = process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
+	) {}
+
+	async call(input: ProviderCall): Promise<LLMResponse> {
+		const { default: OpenAI } = await import("openai");
+		const client = new OpenAI({ apiKey: this.apiKey, baseURL: this.baseURL });
+
+		const makeRequest = async (withTools: boolean) => {
+			const params: any = {
+				model: input.model,
+				max_tokens: input.maxTokens ?? 4096,
+				messages: [
+					{ role: "system", content: input.systemPrompt },
+					...input.messages,
+				],
+				...(withTools && input.tools.length > 0
+					? {
+							tools: openAiTools(input.tools),
+							parallel_tool_calls: false,
+							include_reasoning: false,
+						}
+					: {}),
+				stream: true,
+			};
+
+			const streamOrResponse = await (client.chat.completions.create(params) as any);
+			let text = "";
+			const rawCalls: any[] = [];
+			let thinkingActive = false;
+
+			if (!streamOrResponse?.[Symbol.asyncIterator]) {
+				return {
+					text: streamOrResponse?.choices?.[0]?.message?.content ?? "",
+					toolCalls: [],
+					stopReason: "end_turn",
+				};
+			}
+
+			for await (const chunk of streamOrResponse) {
+				const delta = chunk.choices[0]?.delta as any;
+				if (delta?.reasoning_content) {
+					if (!thinkingActive) {
+						input.onToken?.("\x1b[2m[thinking]\x1b[0m ");
+						thinkingActive = true;
 					}
-				: {}),
-			stream: true,
+					continue;
+				}
+				if (thinkingActive) {
+					input.onToken?.("\r\x1b[K");
+					thinkingActive = false;
+				}
+				if (delta?.content) {
+					text += delta.content;
+					input.onToken?.(delta.content);
+				}
+				if (delta?.tool_calls) {
+					for (const tc of delta.tool_calls) {
+						if (!rawCalls[tc.index]) {
+							rawCalls[tc.index] = {
+								id: tc.id,
+								name: tc.function?.name,
+								input: "",
+							};
+						}
+						if (tc.function?.arguments) {
+							rawCalls[tc.index].input += tc.function.arguments;
+						}
+					}
+				}
+			}
+
+			const toolCalls = parseToolCalls(rawCalls);
+			return {
+				text,
+				toolCalls,
+				stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
+			};
 		};
-		const stream = await (client.chat.completions.create(params) as any);
+
+		try {
+			return await withRetry(() => makeRequest(true));
+		} catch (err: any) {
+			if (
+				err?.code === "tool_use_failed" ||
+				err?.error?.code === "tool_use_failed"
+			) {
+				console.error("[provider] tool_use_failed — retrying without tools");
+				return await withRetry(() => makeRequest(false));
+			}
+			throw err;
+		}
+	}
+}
+
+export class AnthropicProvider implements LLMProvider {
+	readonly kind = "anthropic" as const;
+
+	constructor(
+		private apiKey = process.env.ANTHROPIC_API_KEY ?? process.env.PROVIDER_API_KEY,
+	) {}
+
+	async call(input: ProviderCall): Promise<LLMResponse> {
+		if (!this.apiKey) {
+			throw new Error(
+				"Anthropic provider requires ANTHROPIC_API_KEY or PROVIDER_API_KEY",
+			);
+		}
+
+		const { default: Anthropic } = await import("@anthropic-ai/sdk");
+		const client = new Anthropic({ apiKey: this.apiKey });
+		const messages = convertToAnthropicMessages(input.messages);
+		const tools = input.tools.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			input_schema: tool.input_schema,
+		}));
+
+		const stream = await client.messages.stream({
+			model: input.model,
+			max_tokens: input.maxTokens ?? 4096,
+			system: input.systemPrompt,
+			messages,
+			...(tools.length > 0 ? { tools } : {}),
+		} as any);
 
 		let text = "";
-		const rawCalls: any[] = [];
-		let thinkingActive = false;
+		const toolCalls: ToolCall[] = [];
 
-		for await (const chunk of stream) {
-			const delta = chunk.choices[0]?.delta as any;
-			// reasoning_content = thinking tokens (Groq reasoning models, Llama 4, DeepSeek-R1, etc.)
-			// Suppress from output but show a dim indicator while they're flowing.
-			if (delta?.reasoning_content) {
-				if (!thinkingActive) {
-					onToken?.("\x1b[2m[thinking]\x1b[0m ");
-					thinkingActive = true;
-				}
-				continue;
-			}
-			if (thinkingActive) {
-				// Erase the [thinking] indicator before the real response begins
-				onToken?.("\r\x1b[K");
-				thinkingActive = false;
-			}
-			if (delta?.content) {
-				text += delta.content;
-				onToken?.(delta.content);
-			}
-			if (delta?.tool_calls) {
-				for (const tc of delta.tool_calls) {
-					// Streaming tool calls arrive in chunks; we must reconstruct the JSON arguments across multiple deltas using the index.
-					if (!rawCalls[tc.index])
-						rawCalls[tc.index] = {
-							id: tc.id,
-							name: tc.function?.name,
-							input: "",
-						};
-					if (tc.function?.arguments)
-						rawCalls[tc.index].input += tc.function.arguments;
-				}
+		for await (const event of stream) {
+			if (
+				event.type === "content_block_delta" &&
+				event.delta.type === "text_delta"
+			) {
+				text += event.delta.text;
+				input.onToken?.(event.delta.text);
 			}
 		}
 
-		const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
-			id: tc.id,
-			name: tc.name,
-			input: JSON.parse(tc.input || "{}"),
-		}));
+		const final = await stream.finalMessage();
+		for (const block of final.content) {
+			if (block.type === "tool_use") {
+				toolCalls.push({
+					id: block.id,
+					name: block.name,
+					input: block.input as Record<string, unknown>,
+				});
+			}
+		}
 
 		return {
 			text,
 			toolCalls,
 			stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
 		};
-	};
-
-	try {
-		return await withRetry(() => makeRequest(true));
-	} catch (err: any) {
-		// Groq rejects the whole request when the model generates a malformed tool call.
-		// Fall back to a plain text call so the turn doesn't die entirely.
-		if (
-			err?.code === "tool_use_failed" ||
-			err?.error?.code === "tool_use_failed"
-		) {
-			console.error("[provider] tool_use_failed — retrying without tools");
-			return await withRetry(() => makeRequest(false));
-		}
-		throw err;
 	}
 }
 
-/**
- * Call any Groq/OpenAI-compatible model by explicit model ID.
- * Always uses the OpenAI-compatible path — never routes to Anthropic.
- * Intended for background inference tasks (e.g. the reflective judge) that
- * need a specific model regardless of PROVIDER_SDK.
- */
-export async function callProviderWithModel(
-	model: string,
-	systemPrompt: string,
-	messages: any[],
-	tools: any[],
-): Promise<LLMResponse> {
-	const { default: OpenAI } = await import("openai");
-	const client = new OpenAI({
-		apiKey: process.env.PROVIDER_API_KEY ?? "dummy",
-		baseURL: process.env.PROVIDER_BASE_URL ?? GROQ_CHAT_URL,
-	});
-
-	const makeRequest = async (withTools: boolean) => {
-		const params: any = {
-			model,
-			max_tokens: 8192,
-			messages: [{ role: "system", content: systemPrompt }, ...messages],
-			...(withTools && tools.length > 0
-				? {
-						tools: tools.map((t) => ({
-							type: "function",
-							function: {
-								name: t.name,
-								description: t.description,
-								parameters: { ...t.input_schema, additionalProperties: false },
-							},
-						})),
-						parallel_tool_calls: false,
-						include_reasoning: false,
-					}
-				: {}),
-			stream: true,
-		};
-		const stream = await (client.chat.completions.create(params) as any);
-
-		let text = "";
-		const rawCalls: any[] = [];
-
-		for await (const chunk of stream) {
-			const delta = chunk.choices[0]?.delta as any;
-			// Skip reasoning tokens — background judge doesn't need them surfaced
-			if (delta?.reasoning_content) continue;
-			if (delta?.content) text += delta.content;
-			if (delta?.tool_calls) {
-				for (const tc of delta.tool_calls) {
-					if (!rawCalls[tc.index])
-						rawCalls[tc.index] = {
-							id: tc.id,
-							name: tc.function?.name,
-							input: "",
-						};
-					if (tc.function?.arguments)
-						rawCalls[tc.index].input += tc.function.arguments;
-				}
-			}
-		}
-
-		const toolCalls: ToolCall[] = rawCalls.map((tc) => ({
-			id: tc.id,
-			name: tc.name,
-			input: JSON.parse(tc.input || "{}"),
-		}));
-
-		return {
-			text,
-			toolCalls,
-			stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
-		};
-	};
-
-	try {
-		return await withRetry(() => makeRequest(true));
-	} catch (err: any) {
-		if (
-			err?.code === "tool_use_failed" ||
-			err?.error?.code === "tool_use_failed"
-		) {
-			return await withRetry(() => makeRequest(false));
-		}
-		throw err;
-	}
-}
-
-// ── Anthropic (Claude) ────────────────────────────────────────────────────────
-
-async function callAnthropic(
-	systemPrompt: string,
-	messages: any[],
-	tools: any[],
-	onToken?: (t: string) => void,
-): Promise<LLMResponse> {
-	const { default: Anthropic } = await import("@anthropic-ai/sdk");
-	const client = new Anthropic({ apiKey: process.env.PROVIDER_API_KEY });
-	const model = process.env.PROVIDER_MODEL ?? MODEL_CLAUDE;
-
-	// Convert OpenAI-style messages to Anthropic format.
-	//
-	// Two rules Anthropic enforces that OpenAI doesn't:
-	//   1. When the assistant produces text AND tool_calls, both must live in the
-	//      same content array ([{type:"text",...}, {type:"tool_use",...}]).
-	//      Dropping the text breaks multi-step ReAct chains.
-	//   2. All tool_result blocks that answer a single assistant turn must be
-	//      merged into ONE user turn — consecutive tool messages are invalid.
-	const msgsToConvert = messages.filter((m) => m.role !== "system");
+function convertToAnthropicMessages(messages: any[]): any[] {
+	const msgsToConvert = messages.filter((message) => message.role !== "system");
 	const anthropicMessages: any[] = [];
 	let i = 0;
-	while (i < msgsToConvert.length) {
-		const m = msgsToConvert[i];
 
-		if (m.role === "assistant" && m.tool_calls?.length > 0) {
-			// Combine reasoning text + tool_use blocks in one assistant turn
+	while (i < msgsToConvert.length) {
+		const message = msgsToConvert[i];
+
+		if (message.role === "assistant" && message.tool_calls?.length > 0) {
 			const content: any[] = [];
-			if (m.content) content.push({ type: "text", text: m.content });
-			for (const tc of m.tool_calls) {
+			if (message.content) content.push({ type: "text", text: message.content });
+			for (const toolCall of message.tool_calls) {
 				content.push({
 					type: "tool_use",
-					id: tc.id,
-					name: tc.function.name,
-					input: JSON.parse(tc.function.arguments || "{}"),
+					id: toolCall.id,
+					name: toolCall.function.name,
+					input: JSON.parse(toolCall.function.arguments || "{}"),
 				});
 			}
 			anthropicMessages.push({ role: "assistant", content });
 			i++;
-		} else if (m.role === "tool") {
-			// Merge ALL consecutive tool results into one user turn
+		} else if (message.role === "tool") {
 			const toolResults: any[] = [];
 			while (i < msgsToConvert.length && msgsToConvert[i].role === "tool") {
 				toolResults.push({
@@ -301,95 +314,88 @@ async function callAnthropic(
 			anthropicMessages.push({ role: "user", content: toolResults });
 		} else {
 			anthropicMessages.push({
-				role: m.role as "user" | "assistant",
-				content: m.content,
+				role: message.role as "user" | "assistant",
+				content: message.content,
 			});
 			i++;
 		}
 	}
 
-	const anthropicTools = tools.map((t) => ({
-		name: t.name,
-		description: t.description,
-		input_schema: t.input_schema,
-	}));
-
-	const stream = await client.messages.stream({
-		model,
-		max_tokens: 4096,
-		system: systemPrompt,
-		messages: anthropicMessages,
-		...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
-	});
-
-	let text = "";
-	const toolCalls: ToolCall[] = [];
-
-	for await (const event of stream) {
-		if (
-			event.type === "content_block_delta" &&
-			event.delta.type === "text_delta"
-		) {
-			text += event.delta.text;
-			onToken?.(event.delta.text);
-		}
-	}
-
-	const final = await stream.finalMessage();
-	for (const block of final.content) {
-		if (block.type === "tool_use") {
-			toolCalls.push({
-				id: block.id,
-				name: block.name,
-				input: block.input as Record<string, unknown>,
-			});
-		}
-	}
-
-	return {
-		text,
-		toolCalls,
-		stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
-	};
+	return anthropicMessages;
 }
 
-// ── Local model (Ollama / any OpenAI-compatible) ──────────────────────────────
-//
-// Available for background tasks that should bypass the main provider quota.
-// Not currently invoked — wired up when a local model is available.
+export function makeProvider(): LLMProvider {
+	return shouldUseAnthropic()
+		? new AnthropicProvider()
+		: new OpenAICompatibleProvider();
+}
+
+export async function callProviderWithModel(
+	model: string,
+	systemPrompt: string,
+	messages: any[],
+	tools: any[],
+): Promise<LLMResponse> {
+	const provider = makeProvider();
+	const resolved = resolveProviderModel(provider.kind, model);
+	// Use the resolved model name as the perf label so reflective (judge)
+	// vs main loop calls show up as separate rows.
+	return Perf.time("llm", resolved, () =>
+		provider.call({
+			model: resolved,
+			systemPrompt,
+			messages,
+			tools,
+			maxTokens: 8192,
+		}),
+	);
+}
 
 export async function callLocalModel(
 	systemPrompt: string,
 	userPrompt: string,
 ): Promise<string> {
-	const { default: OpenAI } = await import("openai");
-	const client = new OpenAI({
-		apiKey: process.env.LOCAL_MODEL_API_KEY ?? "ollama",
-		baseURL: process.env.LOCAL_MODEL_URL ?? LOCAL_MODEL_URL,
-	});
+	const provider = new OpenAICompatibleProvider(
+		process.env.LOCAL_MODEL_API_KEY ?? "ollama",
+		process.env.LOCAL_MODEL_URL ?? LOCAL_MODEL_URL,
+	);
 	const model = process.env.LOCAL_MODEL_NAME ?? MODEL_LOCAL;
-
-	const resp = await client.chat.completions.create({
+	const resp = await provider.call({
 		model,
-		messages: [
-			{ role: "system", content: systemPrompt },
-			{ role: "user", content: userPrompt },
-		],
-		stream: false,
+		systemPrompt,
+		messages: [{ role: "user", content: userPrompt }],
+		tools: [],
+		maxTokens: 4096,
 	});
 
-	return resp.choices[0]?.message?.content ?? "";
+	return resp.text;
 }
-
-// ── Unified export ────────────────────────────────────────────────────────────
 
 export function callProvider(
 	systemPrompt: string,
 	messages: any[],
 	tools: any[],
-	onToken?: (t: string) => void,
+	onToken?: (token: string) => void,
 ): Promise<LLMResponse> {
-	return useAnthropic
-		? callAnthropic(systemPrompt, messages, tools, onToken)
-		: callOpenAI(systemPrompt, messages, tools, onToken);
+	const provider = makeProvider();
+	const requestedModel = process.env.PROVIDER_MODEL ?? MODEL_MAIN;
+	const resolved = resolveProviderModel(provider.kind, requestedModel);
+
+	return Perf.time("llm", resolved, () =>
+		provider.call({
+			model: resolved,
+			systemPrompt,
+			messages,
+			tools,
+			onToken,
+			maxTokens: 4096,
+		}),
+	);
 }
+
+export const providerInternals = {
+	convertToAnthropicMessages,
+	openAiTools,
+	resolveProviderModel,
+	shouldUseAnthropic,
+};

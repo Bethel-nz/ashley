@@ -1,13 +1,13 @@
 // ashley-core/src/vision/capture.rs
 use anyhow::Result;
-use xcap::{Monitor, Window};
-use xcap::image::{DynamicImage, ImageFormat, imageops::FilterType, codecs::jpeg::JpegEncoder};
 use std::io::Cursor;
+use xcap::image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageFormat};
+use xcap::{Monitor, Window};
 
 /// Full-res PNG for CLIP embedding + Memvid storage.
-/// Resized JPEG for the Groq vision API (stays under the 4MB base64 limit).
+/// Resized JPEG for the vision provider API (stays under common base64 limits).
 pub struct CaptureResult {
-    pub full_png:    Vec<u8>,
+    pub full_png: Vec<u8>,
     pub vision_jpeg: Vec<u8>,
 }
 
@@ -37,17 +37,17 @@ pub fn resize_for_vision(img: DynamicImage) -> DynamicImage {
     if img.width() <= MAX_W {
         return img;
     }
-    let ratio  = MAX_W as f32 / img.width() as f32;
-    let new_h  = (img.height() as f32 * ratio) as u32;
+    let ratio = MAX_W as f32 / img.width() as f32;
+    let new_h = (img.height() as f32 * ratio) as u32;
     img.resize(MAX_W, new_h, FilterType::Lanczos3)
 }
 
 /// Capture the screen containing the focused window.
-/// Returns full-res PNG (for CLIP) and a ≤3MB JPEG (for Groq vision).
+/// Returns full-res PNG (for CLIP) and a ≤3MB JPEG (for provider vision).
 /// Requires macOS Screen Recording permission.
 pub fn capture_active_screen() -> Result<CaptureResult> {
     let monitor = active_monitor()?;
-    let rgba    = monitor
+    let rgba = monitor
         .capture_image()
         .map_err(|e| anyhow::anyhow!("capture_image: {e}"))?;
     let dyn_img = DynamicImage::ImageRgba8(rgba);
@@ -63,10 +63,14 @@ pub fn capture_active_screen() -> Result<CaptureResult> {
     let mut vision_jpeg = Vec::new();
     let mut cursor = Cursor::new(&mut vision_jpeg);
     let mut encoder = JpegEncoder::new_with_quality(&mut cursor, 92);
-    encoder.encode_image(&resized)
+    encoder
+        .encode_image(&resized)
         .map_err(|e| anyhow::anyhow!("JPEG encode: {e}"))?;
 
-    Ok(CaptureResult { full_png, vision_jpeg })
+    Ok(CaptureResult {
+        full_png,
+        vision_jpeg,
+    })
 }
 
 #[cfg(test)]
@@ -83,9 +87,12 @@ mod tests {
                 assert!(result.full_png.len() > 1000);
                 // JPEG magic: 0xFF 0xD8
                 assert_eq!(&result.vision_jpeg[..2], &[0xFF, 0xD8]);
-                // Vision JPEG must stay under Groq's 4MB base64 limit (~3MB raw)
-                assert!(result.vision_jpeg.len() < 3_000_000,
-                    "JPEG too large for Groq: {} bytes", result.vision_jpeg.len());
+                // Vision JPEG must stay under common 4MB base64 limits (~3MB raw)
+                assert!(
+                    result.vision_jpeg.len() < 3_000_000,
+                    "JPEG too large for provider vision: {} bytes",
+                    result.vision_jpeg.len()
+                );
             }
             Err(e) => eprintln!("[skip] capture_active_screen: {e}"),
         }
@@ -97,8 +104,8 @@ mod tests {
         // Create a 2560×1600 synthetic image (same as Retina display)
         let img = DynamicImage::ImageRgba8(RgbaImage::new(2560, 1600));
         let resized = resize_for_vision(img);
-        assert_eq!(resized.width(), 1280);
-        assert_eq!(resized.height(), 800);
+        assert_eq!(resized.width(), 1920);
+        assert_eq!(resized.height(), 1200);
     }
 
     #[test]

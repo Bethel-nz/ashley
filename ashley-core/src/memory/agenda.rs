@@ -10,7 +10,7 @@ pub struct AgendaItem {
     pub item_type: String, // "reminder" | "commitment" | "goal"
     pub id: String,
     pub title: String,
-    pub date: Option<String>, // remind_at, deadline, or updated_at
+    pub date: Option<String>,     // remind_at, deadline, or updated_at
     pub metadata: Option<String>, // body, logic, or progress_note
 }
 
@@ -31,15 +31,27 @@ pub async fn get_agenda(db: &Aurora) -> Result<Vec<AgendaItem>> {
             }
         }
     "#;
-    if let Ok(aurora_db::parser::executor::ExecutionResult::Query(q)) = db.execute(aql_reminders.to_string()).await {
+    if let Ok(aurora_db::parser::executor::ExecutionResult::Query(q)) =
+        db.execute(aql_reminders.to_string()).await
+    {
         for doc in q.documents {
             let d = &doc.data;
             items.push(AgendaItem {
                 item_type: "reminder".into(),
                 id: doc._sid.clone(),
-                title: d.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                date: d.get("remind_at").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                metadata: d.get("body").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                title: d
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                date: d
+                    .get("remind_at")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                metadata: d
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
             });
         }
     }
@@ -58,13 +70,11 @@ pub async fn get_agenda(db: &Aurora) -> Result<Vec<AgendaItem>> {
     }
 
     // Sort reminders and commitments by date (nulls last)
-    items.sort_by(|a, b| {
-        match (&a.date, &b.date) {
-            (Some(da), Some(db)) => da.cmp(db),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
+    items.sort_by(|a, b| match (&a.date, &b.date) {
+        (Some(da), Some(db)) => da.cmp(db),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     });
 
     // 3. Goals (active) - Append to the end since they are ongoing

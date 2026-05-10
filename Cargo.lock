@@ -172,11 +172,13 @@ dependencies = [
  "aurora-db",
  "base64 0.22.1",
  "chrono",
+ "dirs",
  "dotenvy",
  "enigo",
  "memvid-core",
  "minutes-core",
  "notify-rust",
+ "regex",
  "reqwest",
  "rmp-serde",
  "rusqlite",
@@ -185,6 +187,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tracing",
  "walkdir",
  "whisper-guard",
  "xcap",
@@ -372,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "aurora-db"
-version = "0.6.0"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1686b3b1042bf73ba594de160ad8e4c100e5493b0b9d9d466120674e21053ebf"
+checksum = "fba28909508cba9f62512970694f6e06cda8c5a760490a235492e8d340bf375a"
 dependencies = [
  "anyhow",
  "async-stream",

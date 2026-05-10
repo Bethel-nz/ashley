@@ -49,9 +49,6 @@ Ashley uses this via `whisper-guard = { path = "..." }` to keep transcription cl
 
 A lightweight read-only Rust library for parsing Minutes meeting files (YAML frontmatter + markdown body). No audio dependencies. Used if Ashley needs to ingest pre-existing Minutes recordings from the user's meeting vault.
 
-### `crates/assets`
-
-Bundled test assets (demo.wav and similar). Kept for integration testing against real audio samples.
 
 ### `crates/sdk`
 

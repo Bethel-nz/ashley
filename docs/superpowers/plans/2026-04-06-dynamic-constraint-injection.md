@@ -8,12 +8,12 @@
 
 **Tech Stack:** Bun, TypeScript, `bun:test`, Rust (aurora_db, serde_json), existing `PlanExecutor` / `AshleyBridge` / `plan_and_run` tool.
 
----
+
 
 ## File Map
 
 | File | Action | Responsibility |
-|---|---|---|
+||||
 | `ashley-agent/src/constraints.ts` | **Create** | JSONPath resolver, condition evaluator, `evaluateConstraints()` |
 | `ashley-agent/src/executor.ts` | **Modify** | Constraint pass after each step; skip/patch; "skipped" in dep resolution + final status |
 | `ashley-agent/src/tools/builtin.ts` | **Modify** | Add `constraints` field to `plan_and_run` step schema; pass through to `create_plan` |
@@ -24,7 +24,7 @@
 | `ashley-agent/src/tests/constraints.test.ts` | **Create** | Unit tests: JSONPath, conditions, evaluateConstraints |
 | `ashley-agent/src/tests/executor.test.ts` | **Modify** | Add skip + forward integration tests |
 
----
+
 
 ## Task 1: `constraints.ts` — Pure Constraint Evaluator
 
@@ -355,7 +355,7 @@ git add ashley-agent/src/constraints.ts ashley-agent/src/tests/constraints.test.
 git commit -m "feat(constraints): pure JSONPath evaluator and constraint effect engine"
 ```
 
----
+
 
 ## Task 2: Rust — Schema, Storage, and New IPC Ops
 
@@ -648,7 +648,7 @@ git add ashley-core/src/memory/schema.rs ashley-core/src/memory/plans.rs \
 git commit -m "feat(plans): constraints_json on steps, skip_step, patch_step_input IPC ops"
 ```
 
----
+
 
 ## Task 3: Harden `executor.ts` — Constraint Pass After Each Step
 
@@ -1079,7 +1079,7 @@ git add ashley-agent/src/executor.ts ashley-agent/src/tests/executor.test.ts
 git commit -m "feat(executor): constraint pass after each step — skip, forward, skipped status"
 ```
 
----
+
 
 ## Task 4: Wire Constraints into `plan_and_run` Tool
 
@@ -1173,7 +1173,7 @@ git add ashley-agent/src/tools/builtin.ts
 git commit -m "feat(plan_and_run): expose constraints field so LLM can declare skip_if and forward rules"
 ```
 
----
+
 
 ## Task 5: Final Integration — Cargo Check + Full Suite
 
@@ -1206,7 +1206,7 @@ git commit -m "feat(dynamic-constraints): adaptive DAG — skip_if and forward i
 - 74+ tests covering all constraint paths"
 ```
 
----
+
 
 ## Self-Review
 

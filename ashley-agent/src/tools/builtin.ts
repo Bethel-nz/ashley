@@ -3,21 +3,79 @@ import { resolveRelativeDate } from "../date-resolver";
 import type { PlanExecutor } from "../executor";
 import { callLLM } from "../llm";
 import { callBrowserTask } from "./browser";
+import { registerExtensionTools } from "./extensions";
 import { registerExternalTools } from "./external";
 import { registerFilesystemTools } from "./filesystem";
+import { ToolManager, registerManagerTool } from "./manager";
 import type { ToolRegistry } from "./registry";
 import { registerResearchTools } from "./research";
+import { registerSmartFilesystemTools } from "./smart-fs";
 import { registerWikiTools } from "./wiki";
 
 export function registerBuiltins(
 	registry: ToolRegistry,
 	bridge: AshleyBridge,
 	executor: PlanExecutor,
+	toolManager?: ToolManager,
 ): void {
 	registerWikiTools(registry);
-	registerResearchTools(registry);
+	registerResearchTools(registry, bridge);
 	registerFilesystemTools(registry, bridge);
+	registerSmartFilesystemTools(registry, bridge);
 	registerExternalTools(registry);
+	registerExtensionTools(registry, bridge);
+	if (toolManager) {
+		registerManagerTool(registry, toolManager);
+	}
+
+	registry.register({
+		name: "approve_tool",
+		description:
+			"Approve a proposed dry-run tool by name, making it live for future use. Only call after the user explicitly asks to approve that proposed tool.",
+		input_schema: {
+			type: "object",
+			properties: {
+				name: {
+					type: "string",
+					description: "The proposed tool name to approve.",
+				},
+			},
+			required: ["name"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "approve_tool",
+				name: input.name,
+			});
+			return resp.ok ? (resp.data ?? { approved: true }) : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "reject_tool",
+		description:
+			"Reject a proposed dry-run tool by name, hiding it from future use. Only call after the user explicitly rejects that proposed tool.",
+		input_schema: {
+			type: "object",
+			properties: {
+				name: {
+					type: "string",
+					description: "The proposed tool name to reject.",
+				},
+			},
+			required: ["name"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "reject_tool",
+				name: input.name,
+			});
+			return resp.ok ? (resp.data ?? { rejected: true }) : { error: resp.error };
+		},
+	});
+
 	registry.register({
 		name: "get_date_time",
 		description:

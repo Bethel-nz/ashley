@@ -1,8 +1,6 @@
 use anyhow::Result;
-use aurora_db::Aurora;
+use aurora_db::{doc, Aurora};
 use serde::{Deserialize, Serialize};
-
-use super::aql_escape;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct GoalRecord {
@@ -16,22 +14,21 @@ pub struct GoalRecord {
 
 pub async fn create_goal(db: &Aurora, title: &str) -> Result<String> {
     let now = chrono::Utc::now().to_rfc3339();
-    let aql = format!(
+    let aql = doc!(
         r#"
-        mutation {{
-            insertInto(collection: "goals", data: {{
-                title:         "{}",
+        mutation($title: String, $now: String) {
+            insertInto(collection: "goals", data: {
+                title:         $title,
                 status:        "active",
                 progress_note: null,
-                created_at:    "{}",
-                updated_at:    "{}"
-            }}) {{ _sid }}
-        }}
-    "#,
-        aql_escape(title),
-        now,
-        now
-    );
+                created_at:    $now,
+                updated_at:    $now
+            }) { _sid }
+        }
+    "#, {
+        "title": title,
+        "now": now
+    });
 
     let res = db.execute(aql).await?;
     if let aurora_db::parser::executor::ExecutionResult::Mutation(m) = res {
@@ -49,55 +46,80 @@ pub async fn update_goal_progress(
     note: Option<&str>,
 ) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
-    let note_val = match note {
-        Some(s) => format!(r#""{}""#, aql_escape(s)),
-        None => "null".to_string(),
-    };
 
-    let aql = format!(
-        r#"
-        mutation {{
-            update(
-                collection: "goals",
-                data: {{
-                    status:        "{}",
-                    progress_note: {},
-                    updated_at:    "{}"
-                }},
-                where: {{ _sid: {{ eq: "{}" }} }}
-            ) {{ id }}
-        }}
-    "#,
-        aql_escape(status),
-        note_val,
-        now,
-        aql_escape(id)
-    );
+    let aql = if let Some(note_val) = note {
+        doc!(
+            r#"
+            mutation($status: String, $note: String, $now: String, $id: String) {
+                update(
+                    collection: "goals",
+                    data: {
+                        status:        $status,
+                        progress_note: $note,
+                        updated_at:    $now
+                    },
+                    where: { _sid: { eq: $id } }
+                ) { id }
+            }
+        "#, {
+            "status": status,
+            "note": note_val,
+            "now": now,
+            "id": id
+        })
+    } else {
+        doc!(
+            r#"
+            mutation($status: String, $now: String, $id: String) {
+                update(
+                    collection: "goals",
+                    data: {
+                        status:        $status,
+                        progress_note: null,
+                        updated_at:    $now
+                    },
+                    where: { _sid: { eq: $id } }
+                ) { id }
+            }
+        "#, {
+            "status": status,
+            "now": now,
+            "id": id
+        })
+    };
 
     db.execute(aql).await?;
     Ok(())
 }
 
 pub async fn list_goals(db: &Aurora, status: &str) -> Result<Vec<GoalRecord>> {
-    let where_clause = if status.is_empty() {
-        "".to_string()
+    let aql = if status.is_empty() {
+        doc!(
+            r#"
+            query {
+                goals(
+                    orderBy: { field: "updated_at", direction: DESC }
+                ) {
+                    _sid title status progress_note created_at updated_at
+                }
+            }
+        "#
+        )
     } else {
-        format!(r#"where: {{ status: {{ eq: "{}" }} }},"#, aql_escape(status))
+        doc!(
+            r#"
+            query($status: String) {
+                goals(
+                    where: { status: { eq: $status } },
+                    orderBy: { field: "updated_at", direction: DESC }
+                ) {
+                    _sid title status progress_note created_at updated_at
+                }
+            }
+        "#, {
+            "status": status
+        })
     };
-
-    let aql = format!(
-        r#"
-        query {{
-            goals(
-                {}
-                orderBy: {{ field: "updated_at", direction: DESC }}
-            ) {{
-                _sid title status progress_note created_at updated_at
-            }}
-        }}
-    "#,
-        where_clause
-    );
 
     let res = db.execute(aql).await?;
     if let aurora_db::parser::executor::ExecutionResult::Query(q) = res {
@@ -106,11 +128,30 @@ pub async fn list_goals(db: &Aurora, status: &str) -> Result<Vec<GoalRecord>> {
             let d = &doc.data;
             records.push(GoalRecord {
                 id: doc._sid.clone(),
-                title: d.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                status: d.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                progress_note: d.get("progress_note").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                created_at: d.get("created_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                updated_at: d.get("updated_at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                title: d
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                status: d
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                progress_note: d
+                    .get("progress_note")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                created_at: d
+                    .get("created_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                updated_at: d
+                    .get("updated_at")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
         Ok(records)

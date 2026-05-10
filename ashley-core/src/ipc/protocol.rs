@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StepDef {
-    pub step_id:    String,
-    pub tool:       String,
+    pub step_id: String,
+    pub tool: String,
     pub input_json: String,
     pub depends_on: Vec<String>,
 }
@@ -12,7 +12,10 @@ pub struct StepDef {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
-    Recall { query: String, top_k: u8 },
+    Recall {
+        query: String,
+        top_k: u8,
+    },
     AppendTurn {
         session_id: String,
         user_msg: String,
@@ -24,15 +27,15 @@ pub enum Request {
         value: serde_json::Value,
     },
     CreateCommitment {
-        action:   String,
-        logic:    String,
+        action: String,
+        logic: String,
         deadline: Option<String>,
     },
     ListCommitments {
         status: String,
     },
     UpdateCommitment {
-        id:     String,
+        id: String,
         status: String,
     },
     SearchChats {
@@ -41,7 +44,7 @@ pub enum Request {
     },
     Notify {
         title: String,
-        body:  String,
+        body: String,
     },
     /// Deep Memvid search returning raw conversation turns.
     /// Used by the agent's long-context tool when standard recall isn't enough.
@@ -52,10 +55,10 @@ pub enum Request {
     /// Search Memvid frames within a UTC timestamp range.
     /// `start_iso` and `end_iso` are ISO 8601 (e.g. "2026-04-06T00:00:00Z").
     RecallByDate {
-        query:     String,
+        query: String,
         start_iso: String,
-        end_iso:   String,
-        top_k:     u8,
+        end_iso: String,
+        top_k: u8,
     },
     /// Return frames from the time index in a UTC timestamp range, oldest-first.
     /// No semantic scoring — pure chronological scan.
@@ -64,7 +67,7 @@ pub enum Request {
     BrowseHistory {
         since_iso: String,
         until_iso: String,
-        limit:     u8,
+        limit: u8,
     },
     /// Search memory restricted to a URI-prefix scope.
     /// `scope` is a URI prefix like "mv2://conversations/", "mv2://documents/",
@@ -85,14 +88,26 @@ pub enum Request {
     },
     /// Read a file (must be inside a safe zone). Returns up to `max_lines` lines.
     ReadFile {
-        path:      String,
+        path: String,
         max_lines: Option<u32>,
+    },
+    /// Search inside a file for a pattern with context lines.
+    GrepFile {
+        path: String,
+        pattern: String,
+        context_lines: u32,
+        max_matches: u32,
+        case_sensitive: bool,
+    },
+    /// Return structural outline of a code file (signatures only, no bodies).
+    GetFileOutline {
+        path: String,
     },
     /// Snapshot the current file, write `content`, record the edit.
     WriteFile {
-        path:       String,
-        content:    String,
-        summary:    Option<String>,
+        path: String,
+        content: String,
+        summary: Option<String>,
         session_id: Option<String>,
     },
     /// List recent file edits, newest first.
@@ -105,7 +120,7 @@ pub enum Request {
     },
     /// Ingest a file on disk (PDF, text, etc.) into Memvid as searchable memory.
     IngestDocument {
-        path:  String,
+        path: String,
         title: Option<String>,
     },
     /// Capture the primary screen, embed with CLIP, store in Memvid.
@@ -126,17 +141,17 @@ pub enum Request {
     /// AppleScript-based window control (macOS only).
     WindowControl {
         app_name: String,
-        action:   String,   // "focus" | "minimize" | "maximize" | "move"
-        x:        Option<i32>,
-        y:        Option<i32>,
+        action: String, // "focus" | "minimize" | "maximize" | "move"
+        x: Option<i32>,
+        y: Option<i32>,
     },
     /// Move the mouse cursor and optionally click.
     MouseAction {
-        action:     String,   // "move" | "click"
-        x:          Option<i32>,
-        y:          Option<i32>,
-        coordinate: String,   // "abs" | "rel"
-        button:     String,   // "left" | "right" | "none"
+        action: String, // "move" | "click"
+        x: Option<i32>,
+        y: Option<i32>,
+        coordinate: String, // "abs" | "rel"
+        button: String,     // "left" | "right" | "none"
     },
     /// Delete a fact from persistent memory by key.
     DeleteFact {
@@ -146,9 +161,9 @@ pub enum Request {
     GetActiveApp,
     /// Schedule a reminder notification for a specific time.
     CreateReminder {
-        title:     String,
-        body:      Option<String>,
-        remind_at: String,   // ISO 8601, e.g. "2026-04-06T09:00:00Z"
+        title: String,
+        body: Option<String>,
+        remind_at: String, // ISO 8601, e.g. "2026-04-06T09:00:00Z"
     },
     /// Create an ongoing goal.
     CreateGoal {
@@ -156,8 +171,8 @@ pub enum Request {
     },
     /// Update a goal's progress note and/or status.
     UpdateGoalProgress {
-        id:            String,
-        status:        String,
+        id: String,
+        status: String,
         progress_note: Option<String>,
     },
     /// List goals by status (empty string for all).
@@ -168,10 +183,10 @@ pub enum Request {
     GetAgenda,
     /// Create a multi-step execution plan and persist all steps.
     CreatePlan {
-        name:         String,
-        goal:         String,
+        name: String,
+        goal: String,
         trigger_kind: String,
-        steps:        Vec<StepDef>,
+        steps: Vec<StepDef>,
     },
     /// Load a plan with all its steps (via lookup join).
     GetPlan {
@@ -179,14 +194,14 @@ pub enum Request {
     },
     /// Mark a step as running/done/failed and write its result.
     UpdatePlanStep {
-        plan_id:     String,
-        step_id:     String,
-        status:      String,
+        plan_id: String,
+        step_id: String,
+        status: String,
         result_json: Option<String>,
     },
     /// Mark the overall plan as completed/failed/cancelled.
     CompletePlan {
-        id:     String,
+        id: String,
         status: String,
     },
     /// List plans by status ("pending", "running", "completed", "failed", or "" for all).
@@ -202,7 +217,7 @@ pub enum Request {
         plan_id: String,
         step_id: String,
         /// Target status — typically "pending" to re-run, or "failed" to mark abandoned.
-        status:  String,
+        status: String,
     },
     /// Mark a step as skipped — treated like done for dependency resolution.
     SkipPlanStep {
@@ -211,8 +226,8 @@ pub enum Request {
     },
     /// Merge a JSON patch into a pending step's stored input_json.
     PatchPlanStepInput {
-        plan_id:    String,
-        step_id:    String,
+        plan_id: String,
+        step_id: String,
         patch_json: String,
     },
     /// Fetch the last N turns (oldest-first). Used at startup for warm greeting.
@@ -223,24 +238,26 @@ pub enum Request {
     /// Unlike `Recall`, this is key-based (not semantic) so identity facts are never
     /// query-gated out of context.
     GetCoreProfile,
-    Query { aql: String },
+    Query {
+        aql: String,
+    },
     /// Record a behavioral observation about the user's communication style.
     /// Accumulates over time — does not overwrite; confidence determines which
     /// observation surfaces in the profile block.
     ObservePersonality {
-        trait_name:  String,   // e.g. "humor_style"
-        observation: String,   // free-text behavioural note
-        confidence:  String,   // "low" | "medium" | "high"
+        trait_name: String,  // e.g. "humor_style"
+        observation: String, // free-text behavioural note
+        confidence: String,  // "low" | "medium" | "high"
     },
     /// Return the best observation per personality trait for prompt injection.
     GetPersonalityProfile,
     /// Create or update a contact. `name` is auto-normalised to snake_case.
     UpsertContact {
-        name:         String,
+        name: String,
         display_name: String,
-        phone:        Option<String>,
-        email:        Option<String>,
-        aliases:      Vec<String>,
+        phone: Option<String>,
+        email: Option<String>,
+        aliases: Vec<String>,
     },
     /// Find a contact by name key, display name, or alias. Case-insensitive.
     LookupContact {
@@ -250,9 +267,66 @@ pub enum Request {
     ListContacts,
     /// Run an Apple Shortcut by name with an optional input string.
     RunShortcut {
-        name:  String,
+        name: String,
         input: Option<String>,
     },
+    /// Calculate Expected Utility for a proposed agent action.
+    /// Used by the idle engine and action dispatcher to gate expensive operations.
+    CalculateExpectedUtility {
+        action_type: String,
+        action_base_utility: f32,
+    },
+    /// Record user feedback after a proactive idle action.
+    /// The bandit learner uses this to update perceptron weights over time.
+    RecordFeedback {
+        action_type: String,
+        user_response: String,
+        response_latency_ms: u64,
+        interruption_cost: f32,
+    },
+    /// Propose a new tool definition for Ashley to learn.
+    /// Stores the spec in Aurora as a proposed tool (dry_run mode).
+    /// The user must approve before it becomes live.
+    ProposeTool {
+        name: String,
+        description: String,
+        input_schema: serde_json::Value,
+        implementation_plan: String,
+    },
+    /// List all proposed tools (both dry_run and live).
+    /// Used by the agent on startup to dynamically register dry_run tools.
+    ListProposedTools {
+        status: Option<String>, // "dry_run", "live", or None for all
+    },
+    /// Approve a proposed tool, flipping it from dry_run to live.
+    /// Requires human confirmation (HITL).
+    ApproveTool {
+        name: String,
+    },
+    /// Reject a proposed tool, hiding it from future dynamic registration.
+    RejectTool {
+        name: String,
+    },
+    /// Detect user presence: seconds since last input, screen lock status.
+    /// Used by the idle engine to avoid false-negative bandit feedback when
+    /// the user is simply away from their computer.
+    GetUserPresence,
+
+    /// Record a tool execution in the dedicated tool_usage collection.
+    /// Separated from facts to keep identity context lean.
+    RecordToolUsage {
+        tool: String,
+        intent: String,
+        success: bool,
+    },
+
+    /// Get usage stats for a specific tool.
+    GetToolUsage {
+        tool: String,
+    },
+
+    /// List all tool usage records.
+    ListToolUsage,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -277,11 +351,26 @@ pub struct PushEvent {
 
 impl Response {
     pub fn ok(data: serde_json::Value) -> Self {
-        Self { ok: true, data: Some(data), error: None }
+        Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+        }
     }
 
     pub fn err(msg: impl Into<String>) -> Self {
-        Self { ok: false, data: None, error: Some(msg.into()) }
+        Self {
+            ok: false,
+            data: None,
+            error: Some(msg.into()),
+        }
+    }
+
+    pub fn json(data: impl Serialize) -> Self {
+        match serde_json::to_value(data) {
+            Ok(value) => Self::ok(value),
+            Err(e) => Self::err(format!("response serialization failed: {e}")),
+        }
     }
 }
 
@@ -300,7 +389,10 @@ mod tests {
 
     #[test]
     fn test_recall_request_roundtrip() {
-        let req = Request::Recall { query: "past tasks".into(), top_k: 8 };
+        let req = Request::Recall {
+            query: "past tasks".into(),
+            top_k: 8,
+        };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
@@ -315,19 +407,24 @@ mod tests {
     #[test]
     fn test_recall_by_date_roundtrip() {
         let req = Request::RecallByDate {
-            query:     "project discussion".into(),
+            query: "project discussion".into(),
             start_iso: "2026-04-01T00:00:00Z".into(),
-            end_iso:   "2026-04-07T23:59:59Z".into(),
-            top_k:     5,
+            end_iso: "2026-04-07T23:59:59Z".into(),
+            top_k: 5,
         };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
-            Request::RecallByDate { query, start_iso, end_iso, top_k } => {
-                assert_eq!(query,     "project discussion");
+            Request::RecallByDate {
+                query,
+                start_iso,
+                end_iso,
+                top_k,
+            } => {
+                assert_eq!(query, "project discussion");
                 assert_eq!(start_iso, "2026-04-01T00:00:00Z");
-                assert_eq!(end_iso,   "2026-04-07T23:59:59Z");
-                assert_eq!(top_k,     5);
+                assert_eq!(end_iso, "2026-04-07T23:59:59Z");
+                assert_eq!(top_k, 5);
             }
             _ => panic!("wrong variant"),
         }
@@ -340,10 +437,14 @@ mod tests {
             scope: "mv2://documents/".into(),
             top_k: 5,
         };
-        let bytes   = rmp_serde::to_vec_named(&req).unwrap();
+        let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
-            Request::RecallScoped { query, scope, top_k } => {
+            Request::RecallScoped {
+                query,
+                scope,
+                top_k,
+            } => {
                 assert_eq!(query, "JWT tokens");
                 assert_eq!(scope, "mv2://documents/");
                 assert_eq!(top_k, 5);
@@ -365,6 +466,32 @@ mod tests {
     }
 
     #[test]
+    fn test_response_json_serialization_error_becomes_error_response() {
+        use serde::ser::{Serialize, Serializer};
+
+        struct FailingPayload;
+
+        impl Serialize for FailingPayload {
+            fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                Err(serde::ser::Error::custom("intentional failure"))
+            }
+        }
+
+        let resp = Response::json(FailingPayload);
+
+        assert!(!resp.ok);
+        assert!(resp.data.is_none());
+        assert!(resp
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("response serialization failed"));
+    }
+
+    #[test]
     fn test_frame_encode_decode() {
         let payload = b"hello world";
         let frame = encode_frame(payload);
@@ -376,14 +503,14 @@ mod tests {
     fn test_notify_request_roundtrip() {
         let req = Request::Notify {
             title: "Ashley".into(),
-            body:  "Time to drink water".into(),
+            body: "Time to drink water".into(),
         };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
         match decoded {
             Request::Notify { title, body } => {
                 assert_eq!(title, "Ashley");
-                assert_eq!(body,  "Time to drink water");
+                assert_eq!(body, "Time to drink water");
             }
             _ => panic!("wrong variant"),
         }
@@ -403,11 +530,11 @@ mod tests {
     #[test]
     fn test_mouse_action_roundtrip() {
         let req = Request::MouseAction {
-            action:     "move".into(),
-            x:          Some(100),
-            y:          Some(200),
+            action: "move".into(),
+            x: Some(100),
+            y: Some(200),
             coordinate: "abs".into(),
-            button:     "none".into(),
+            button: "none".into(),
         };
         let bytes = rmp_serde::to_vec_named(&req).unwrap();
         let decoded: Request = rmp_serde::from_slice(&bytes).unwrap();
@@ -423,12 +550,12 @@ mod tests {
     #[test]
     fn test_create_plan_roundtrip() {
         let req = Request::CreatePlan {
-            name:         "morning".into(),
-            goal:         "Start the day".into(),
+            name: "morning".into(),
+            goal: "Start the day".into(),
             trigger_kind: "user_request".into(),
             steps: vec![StepDef {
-                step_id:    "s1".into(),
-                tool:       "get_date_time".into(),
+                step_id: "s1".into(),
+                tool: "get_date_time".into(),
                 input_json: "{}".into(),
                 depends_on: vec![],
             }],

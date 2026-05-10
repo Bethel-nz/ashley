@@ -4,22 +4,13 @@ use enigo::{Button, Coordinate, Direction::Click, Enigo, Mouse, Settings};
 
 /// Build an AppleScript string for window management.
 /// Kept as a separate pure function so tests don't need a display.
-pub fn applescript_for(
-    action:   &str,
-    app_name: &str,
-    x:        Option<i32>,
-    y:        Option<i32>,
-) -> String {
+pub fn applescript_for(action: &str, app_name: &str, x: Option<i32>, y: Option<i32>) -> String {
     match action {
-        "focus" => format!(
-            r#"tell application "{app_name}" to activate"#
-        ),
-        "minimize" => format!(
-            r#"tell application "{app_name}" to set miniaturized of window 1 to true"#
-        ),
-        "maximize" => format!(
-            r#"tell application "{app_name}" to set zoomed of window 1 to true"#
-        ),
+        "focus" => format!(r#"tell application "{app_name}" to activate"#),
+        "minimize" => {
+            format!(r#"tell application "{app_name}" to set miniaturized of window 1 to true"#)
+        }
+        "maximize" => format!(r#"tell application "{app_name}" to set zoomed of window 1 to true"#),
         "move" => {
             let (wx, wy) = (x.unwrap_or(100), y.unwrap_or(100));
             format!(
@@ -32,12 +23,7 @@ pub fn applescript_for(
 
 /// Execute an AppleScript window control action.
 /// Supported actions: "focus", "minimize", "maximize", "move".
-pub fn window_control(
-    action:   &str,
-    app_name: &str,
-    x:        Option<i32>,
-    y:        Option<i32>,
-) -> Result<()> {
+pub fn window_control(action: &str, app_name: &str, x: Option<i32>, y: Option<i32>) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let script = applescript_for(action, app_name, x, y);
@@ -61,16 +47,20 @@ pub fn window_control(
 /// Move the mouse cursor and optionally click.
 /// `button`: "left", "right", or "none" (move only).
 pub fn mouse_action(x: i32, y: i32, button: &str) -> Result<()> {
-    let mut enigo = Enigo::new(&Settings::default())
-        .map_err(|e| anyhow::anyhow!("enigo init: {e}"))?;
+    let mut enigo =
+        Enigo::new(&Settings::default()).map_err(|e| anyhow::anyhow!("enigo init: {e}"))?;
     enigo
         .move_mouse(x, y, Coordinate::Abs)
         .map_err(|e| anyhow::anyhow!("move_mouse: {e}"))?;
     match button {
-        "left"  => enigo.button(Button::Left,  Click).map_err(|e| anyhow::anyhow!("{e}"))?,
-        "right" => enigo.button(Button::Right, Click).map_err(|e| anyhow::anyhow!("{e}"))?,
-        "none"  => {}
-        _       => bail!("unknown button: {button:?}"),
+        "left" => enigo
+            .button(Button::Left, Click)
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "right" => enigo
+            .button(Button::Right, Click)
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        "none" => {}
+        _ => bail!("unknown button: {button:?}"),
     }
     Ok(())
 }

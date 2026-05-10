@@ -5,7 +5,8 @@ pub fn open_files_db(data_dir: &str) -> Result<Connection> {
     let path = format!("{}/files.db", data_dir);
     let conn = Connection::open(&path)?;
     conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-    conn.execute_batch(r#"
+    conn.execute_batch(
+        r#"
         CREATE TABLE IF NOT EXISTS file_index (
             id          TEXT PRIMARY KEY,
             path        TEXT UNIQUE NOT NULL,
@@ -28,6 +29,7 @@ pub fn open_files_db(data_dir: &str) -> Result<Connection> {
             reverted_at  TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_fe_applied ON file_edits(applied_at);
-    "#)?;
+    "#,
+    )?;
     Ok(conn)
 }

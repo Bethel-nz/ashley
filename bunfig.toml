@@ -1,0 +1,6 @@
+# Repo-root bunfig so the OpenTUI Solid preload runs regardless of which
+# directory `bun` is invoked from. Without this, running
+# `bun ashley-agent/src/index.tsx` from /Users/APPLE/dev/ashley silently
+# falls back to React JSX, OpenTUI rejects every node, and the screen stays
+# blank with "maybeMakeRenderable received an invalid node" warnings.
+preload = ["./ashley-agent/scripts/preload-debug.ts"]

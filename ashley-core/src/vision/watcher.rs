@@ -1,7 +1,7 @@
 // ashley-core/src/vision/watcher.rs
 use anyhow::Result;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -23,8 +23,8 @@ pub fn stop_watch(flag: &WatchFlag) {
 /// `memvid` must be wrapped in `Arc<Mutex<>>` because the main handler also
 /// writes to it.
 pub fn start_watch(
-    flag:          WatchFlag,
-    memvid:        Arc<Mutex<crate::memory::memvid::MemvidStore>>,
+    flag: WatchFlag,
+    memvid: Arc<Mutex<crate::memory::memvid::MemvidStore>>,
     interval_secs: u32,
 ) {
     flag.store(true, Ordering::SeqCst);
@@ -35,7 +35,7 @@ pub fn start_watch(
 
         while flag.load(Ordering::SeqCst) {
             match tick_once(&memvid).await {
-                Ok(_)  => {}
+                Ok(_) => {}
                 Err(e) => eprintln!("[vision:watcher] tick error (non-fatal): {e}"),
             }
             tokio::time::sleep(interval).await;
@@ -46,11 +46,11 @@ pub fn start_watch(
 }
 
 async fn tick_once(memvid: &Arc<Mutex<crate::memory::memvid::MemvidStore>>) -> Result<()> {
-    let result    = crate::vision::capture::capture_active_screen()?;
+    let result = crate::vision::capture::capture_active_screen()?;
     let timestamp = chrono::Utc::now().to_rfc3339();
 
     let mut mv = memvid.lock().await;
-    // Store full-res PNG — CLIP needs quality; vision_jpeg is only for Groq API calls
+    // Store full-res PNG — CLIP needs quality; vision_jpeg is only for provider API calls
     mv.ingest_screenshot(&result.full_png, &timestamp)
         .map_err(|e| anyhow::anyhow!("ingest_screenshot: {e}"))?;
     Ok(())

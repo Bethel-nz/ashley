@@ -4,7 +4,7 @@
 
 **Architecture:** A lightweight SwiftUI wrapper using `MenuBarExtra`. It spawns `ashley-core` as a child process, monitors its health via `NSPipe`, and provides a native window for the Chat UI (initially a `WKWebView`).
 
----
+
 
 ## Design Spec
 
@@ -28,7 +28,7 @@
 - **Swift Package Manager (SPM):** Used for the macOS app.
 - **Build Script:** `scripts/build-macos.sh` to compile Rust backend, copy into Swift resources, and build the `.app`.
 
----
+
 
 ## File Map (New Project)
 
@@ -46,7 +46,7 @@ ashley/
     └── build-macos.sh                  # Automation script
 ```
 
----
+
 
 ## Task 1: macOS Project Scaffolding
 
@@ -82,7 +82,7 @@ struct AshleyApp: App {
 }
 ```
 
----
+
 
 ## Task 2: Core Process Manager
 
@@ -116,7 +116,7 @@ class CoreProcessManager: ObservableObject {
 }
 ```
 
----
+
 
 ## Task 3: Notification Integration
 
@@ -124,7 +124,7 @@ class CoreProcessManager: ObservableObject {
   - Call `UNUserNotificationCenter.current().requestAuthorization`.
   - Provide a test function to verify delivery.
 
----
+
 
 ## Task 4: Chat UI (WKWebView)
 
@@ -132,7 +132,7 @@ class CoreProcessManager: ObservableObject {
   - `NSWindow` with `level = .floating`.
   - `WKWebView` loading `about:blank` for now (or a local "Hello Ashley" HTML).
 
----
+
 
 ## Task 5: Build Automation
 
@@ -142,7 +142,7 @@ class CoreProcessManager: ObservableObject {
   - `cp target/release/ashley-core ashley-macos/Resources/`
   - `swift build` (or `xcodebuild`)
 
----
+
 
 ## Verification Plan
 

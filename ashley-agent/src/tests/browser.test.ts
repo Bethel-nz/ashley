@@ -17,6 +17,8 @@ mock.module("../provider", () => ({
 }));
 
 // ── Mock fetch for PinchTab REST calls ────────────────────────────────────────
+let mockSnapshotResponse: any = { elements: [] };
+
 const mockFetch = mock(async (url: string, _options?: any) => {
 	if ((url as string).endsWith("/profiles"))
 		return { json: async () => [{ id: "p1", name: "ashley" }] };
@@ -24,6 +26,8 @@ const mockFetch = mock(async (url: string, _options?: any) => {
 		return { json: async () => [] };
 	if ((url as string).endsWith("/instances/start"))
 		return { json: async () => ({ id: "inst-123", url: "http://127.0.0.1:9870" }) };
+	if ((url as string).endsWith("/snapshot"))
+		return { json: async () => mockSnapshotResponse };
 	return { json: async () => ({ ok: true }) };
 });
 
@@ -38,6 +42,7 @@ describe("callBrowserTask (PinchTab)", () => {
 	beforeEach(() => {
 		mockFetch.mockClear();
 		mockCallProvider.mockClear();
+		mockSnapshotResponse = { elements: [] };
 	});
 
 	it("looks up the ashley profile and starts an instance", async () => {
@@ -93,5 +98,86 @@ describe("callBrowserTask (PinchTab)", () => {
 		const messages: any[] = callArgs?.[2] ?? [];
 		const userMsg = messages.find((m: any) => m.role === "user");
 		expect(userMsg?.content).toBe("Login with hunter2");
+	});
+
+	it("scrubs PII from DOM snapshots before they reach the LLM", async () => {
+		mockSnapshotResponse = {
+			elements: [
+				{ ref: "e1", text: "Balance: $15,430.50" },
+				{ ref: "e2", text: "Contact: john.doe@example.com" },
+				{ ref: "e3", text: "SSN: 123-45-6789" },
+				{ ref: "e4", text: "Card: 4111-1111-1111-1111" },
+				{ ref: "e5", text: "Phone: (555) 123-4567" },
+			],
+		};
+
+		// Force the LLM to call snapshot then stop
+		mockCallProvider.mockImplementationOnce(async () => ({
+			text: "I see the page.",
+			toolCalls: [{ id: "t1", name: "snapshot", input: {} }],
+			stopReason: "tool_use" as const,
+		}));
+		mockCallProvider.mockImplementationOnce(async () => ({
+			text: "Done.",
+			toolCalls: [],
+			stopReason: "end_turn" as const,
+		}));
+
+		const result = await callBrowserTask("Check balance");
+		expect(result.success).toBe(true);
+
+		// The second LLM call should receive scrubbed snapshot data
+		const secondCall = mockCallProvider.mock.calls[1];
+		const msgs: any[] = secondCall?.[2] ?? [];
+		const toolMsg = msgs.find((m: any) => m.role === "tool");
+		const content = toolMsg?.content ?? "";
+
+		expect(content).toContain("[REDACTED_CURRENCY]");
+		expect(content).toContain("[REDACTED_EMAIL]");
+		expect(content).toContain("[REDACTED_SSN]");
+		expect(content).toContain("[REDACTED_CC]");
+		expect(content).toContain("[REDACTED_PHONE]");
+		expect(content).not.toContain("$15,430.50");
+		expect(content).not.toContain("john.doe@example.com");
+		expect(content).not.toContain("123-45-6789");
+		expect(content).not.toContain("4111-1111-1111-1111");
+		expect(content).not.toContain("(555) 123-4567");
+	});
+
+	it("blocks typing into password fields and yields to human", async () => {
+		mockSnapshotResponse = {
+			elements: [
+				{ ref: "e1", type: "text", name: "Username" },
+				{ ref: "e2", type: "password", name: "Password" },
+			],
+		};
+
+		// LLM calls snapshot, then tries to type into e2 (password)
+		mockCallProvider.mockImplementationOnce(async () => ({
+			text: "I see a login form.",
+			toolCalls: [{ id: "t1", name: "snapshot", input: {} }],
+			stopReason: "tool_use" as const,
+		}));
+		mockCallProvider.mockImplementationOnce(async () => ({
+			text: "I'll type the password.",
+			toolCalls: [{ id: "t2", name: "type", input: { ref: "e2", text: "secret123" } }],
+			stopReason: "tool_use" as const,
+		}));
+
+		const result = await callBrowserTask("Login to bank");
+		expect(result.success).toBe(false);
+		expect(result.text).toContain("Security policy prevents typing into password fields");
+	});
+
+	it("allows yield_to_human to return a UserInputRequired message", async () => {
+		mockCallProvider.mockImplementationOnce(async () => ({
+			text: "I see a CAPTCHA.",
+			toolCalls: [{ id: "t1", name: "yield_to_human", input: { reason: "CAPTCHA detected" } }],
+			stopReason: "tool_use" as const,
+		}));
+
+		const result = await callBrowserTask("Solve CAPTCHA");
+		expect(result.success).toBe(false);
+		expect(result.text).toContain("CAPTCHA detected");
 	});
 });

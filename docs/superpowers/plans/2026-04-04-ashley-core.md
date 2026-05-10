@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 1.85+ (tokio, aurora-db 0.5.1, memvid-core 2.0, rmp-serde 1, reqwest 0.12, serde_json), TypeScript/Bun (@anthropic-ai/sdk, @msgpack/msgpack, net)
 
----
+
 
 ## File Map
 
@@ -50,7 +50,7 @@ ashley/
 └── .env.example
 ```
 
----
+
 
 ## Prerequisites
 
@@ -66,7 +66,7 @@ curl -L 'https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.js
   -o ~/.cache/memvid/text-models/bge-small-en-v1.5_tokenizer.json
 ```
 
----
+
 
 ## Task 1: Project Scaffolding
 
@@ -168,7 +168,7 @@ git add Cargo.toml ashley-core/ ashley-agent/package.json ashley-agent/bun.lockb
 git commit -m "feat: project scaffolding — Cargo workspace + Bun agent"
 ```
 
----
+
 
 ## Task 2: IPC Protocol Types
 
@@ -304,7 +304,7 @@ git add ashley-core/src/ipc/ ashley-core/src/main.rs
 git commit -m "feat: IPC protocol types with msgpack framing"
 ```
 
----
+
 
 ## Task 3: Aurora Schema
 
@@ -414,7 +414,7 @@ git add ashley-core/src/memory/
 git commit -m "feat: Aurora schema — conversation_turns, facts, summary_state"
 ```
 
----
+
 
 ## Task 4: Memvid Wrapper
 
@@ -545,7 +545,7 @@ git add ashley-core/src/memory/memvid.rs ashley-core/src/memory/mod.rs ashley-co
 git commit -m "feat: Memvid wrapper — put_frame and semantic search"
 ```
 
----
+
 
 ## Task 5: Turns and Facts Memory Operations
 
@@ -779,7 +779,7 @@ git add ashley-core/src/memory/turns.rs ashley-core/src/memory/facts.rs ashley-c
 git commit -m "feat: turn append/fetch and fact upsert/query"
 ```
 
----
+
 
 ## Task 6: Recall Operation
 
@@ -902,7 +902,7 @@ git add ashley-core/src/memory/recall.rs ashley-core/src/memory/mod.rs
 git commit -m "feat: recall — parallel Memvid + Aurora query"
 ```
 
----
+
 
 ## Task 7: Summary Worker
 
@@ -1077,7 +1077,7 @@ git add ashley-core/src/worker/ ashley-core/Cargo.toml
 git commit -m "feat: summary worker — consolidates turns to Memvid via Groq"
 ```
 
----
+
 
 ## Task 8: Unix Socket IPC Server
 
@@ -1313,7 +1313,7 @@ git add ashley-core/src/
 git commit -m "feat: Unix socket IPC server with handler routing"
 ```
 
----
+
 
 ## Task 9: Bun Socket Bridge
 
@@ -1479,7 +1479,7 @@ git add ashley-agent/src/bridge.ts ashley-agent/src/tests/bridge.test.ts
 git commit -m "feat: Bun socket bridge — msgpack framing + request/response"
 ```
 
----
+
 
 ## Task 10: LLM Client
 
@@ -1601,7 +1601,7 @@ git add ashley-agent/src/llm.ts ashley-agent/src/tests/bridge.test.ts
 git commit -m "feat: LLM client — Anthropic SDK wrapper with streaming + tool calls"
 ```
 
----
+
 
 ## Task 11: Prompt Assembly
 
@@ -1705,7 +1705,7 @@ export function buildMemoryBlock(recall: RecallData, tokenBudget: number): strin
  */
 export function buildSystemPrompt(memoryBlock: string): string {
   if (!memoryBlock.trim()) return SYSTEM_PROMPT;
-  return `${SYSTEM_PROMPT}\n\n---\n\n${memoryBlock}`;
+  return `${SYSTEM_PROMPT}\n\n\n\n${memoryBlock}`;
 }
 ```
 
@@ -1724,7 +1724,7 @@ git add ashley-agent/src/prompt.ts ashley-agent/src/tests/prompt.test.ts
 git commit -m "feat: prompt assembly — system prompt + memory block with token budget"
 ```
 
----
+
 
 ## Task 12: Tool Registry
 
@@ -1853,7 +1853,7 @@ git add ashley-agent/src/tools/
 git commit -m "feat: tool registry — register, approve, dispatch"
 ```
 
----
+
 
 ## Task 13: Agent Loop
 
@@ -2024,7 +2024,7 @@ git add ashley-agent/src/loop.ts ashley-agent/src/tests/loop.test.ts
 git commit -m "feat: agent loop — WAKE→BUILD→CALL→DISPATCH→RESPOND→COMMIT"
 ```
 
----
+
 
 ## Task 14: Entry Point & Process Orchestration
 
@@ -2145,7 +2145,7 @@ git add ashley-agent/src/index.ts
 git commit -m "feat: entry point — spawns ashley-core, connects bridge, starts REPL"
 ```
 
----
+
 
 ## Self-Review Notes
 

@@ -2,18 +2,18 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use sha2::{Sha256, Digest};
+use sha2::{Digest, Sha256};
 
 #[derive(Serialize, Debug, Clone)]
 pub struct EditRecord {
-    pub id:           String,
-    pub file_path:    String,
-    pub backup_path:  String,
+    pub id: String,
+    pub file_path: String,
+    pub backup_path: String,
     pub content_hash: String,
-    pub summary:      Option<String>,
-    pub session_id:   Option<String>,
-    pub applied_at:   String,
-    pub reverted_at:  Option<String>,
+    pub summary: Option<String>,
+    pub session_id: Option<String>,
+    pub applied_at: String,
+    pub reverted_at: Option<String>,
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -31,11 +31,11 @@ fn generate_id() -> String {
 /// Returns the edit_id (used for revert). If the file doesn't exist yet,
 /// no backup is created but the record is still inserted.
 pub fn snapshot_and_write(
-    conn:       &Connection,
-    edits_dir:  &str,
-    path:       &str,
-    content:    &str,
-    summary:    Option<&str>,
+    conn: &Connection,
+    edits_dir: &str,
+    path: &str,
+    content: &str,
+    summary: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<String> {
     std::fs::create_dir_all(edits_dir)?;
@@ -82,14 +82,14 @@ pub fn list_edits(conn: &Connection, limit: usize) -> Result<Vec<EditRecord>> {
 
     let rows = stmt.query_map(params![limit], |row| {
         Ok(EditRecord {
-            id:           row.get(0)?,
-            file_path:    row.get(1)?,
-            backup_path:  row.get(2)?,
+            id: row.get(0)?,
+            file_path: row.get(1)?,
+            backup_path: row.get(2)?,
             content_hash: row.get(3)?,
-            summary:      row.get(4)?,
-            session_id:   row.get(5)?,
-            applied_at:   row.get(6)?,
-            reverted_at:  row.get(7)?,
+            summary: row.get(4)?,
+            session_id: row.get(5)?,
+            applied_at: row.get(6)?,
+            reverted_at: row.get(7)?,
         })
     })?;
 
@@ -122,7 +122,17 @@ pub fn revert_edit(conn: &Connection, edit_id: &str) -> Result<()> {
     )?;
 
     if record.reverted_at.is_some() {
-        return Err(anyhow::anyhow!("Edit {} has already been reverted", edit_id));
+        return Err(anyhow::anyhow!(
+            "Edit {} has already been reverted",
+            edit_id
+        ));
+    }
+
+    if !crate::fs::access::is_jailed(std::path::Path::new(&record.file_path)) {
+        return Err(anyhow::anyhow!(
+            "Access denied: {} is outside the mapped workspace.",
+            record.file_path
+        ));
     }
 
     if record.content_hash.is_empty() {
@@ -131,7 +141,10 @@ pub fn revert_edit(conn: &Connection, edit_id: &str) -> Result<()> {
     } else {
         // Restore from backup
         if !std::path::Path::new(&record.backup_path).exists() {
-            return Err(anyhow::anyhow!("Backup file missing at {}", record.backup_path));
+            return Err(anyhow::anyhow!(
+                "Backup file missing at {}",
+                record.backup_path
+            ));
         }
         std::fs::copy(&record.backup_path, &record.file_path)?;
     }
@@ -150,12 +163,14 @@ pub fn revert_edit(conn: &Connection, edit_id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
-    use tempfile::tempdir;
     use std::fs;
+    use tempfile::tempdir;
+    use tempfile::TempDir;
 
     fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(r#"
+        conn.execute_batch(
+            r#"
             CREATE TABLE file_edits (
                 id           TEXT PRIMARY KEY,
                 file_path    TEXT NOT NULL,
@@ -166,8 +181,14 @@ mod tests {
                 applied_at   TEXT NOT NULL,
                 reverted_at  TEXT
             );
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         conn
+    }
+
+    fn tempdir_in_allowed_zone() -> TempDir {
+        tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap()
     }
 
     #[test]
@@ -187,7 +208,8 @@ mod tests {
             "new content",
             Some("updated text"),
             Some("sess-1"),
-        ).unwrap();
+        )
+        .unwrap();
 
         // Target file should have new content
         let written = fs::read_to_string(&target).unwrap();
@@ -195,7 +217,11 @@ mod tests {
 
         // Backup should exist
         let backup = edits_dir.join(&edit_id);
-        assert!(backup.exists(), "backup file should exist at edits_dir/{}", edit_id);
+        assert!(
+            backup.exists(),
+            "backup file should exist at edits_dir/{}",
+            edit_id
+        );
         let backup_content = fs::read_to_string(&backup).unwrap();
         assert_eq!(backup_content, "original content");
     }
@@ -203,7 +229,7 @@ mod tests {
     #[test]
     fn test_revert_edit_restores_original() {
         let conn = test_conn();
-        let tmp = tempdir().unwrap();
+        let tmp = tempdir_in_allowed_zone();
         let edits_dir = tmp.path().join("edits");
         let edits_dir_str = edits_dir.to_str().unwrap();
 
@@ -217,14 +243,18 @@ mod tests {
             "changed",
             None,
             None,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(fs::read_to_string(&target).unwrap(), "changed");
 
         revert_edit(&conn, &edit_id).unwrap();
 
-        assert_eq!(fs::read_to_string(&target).unwrap(), "original",
-            "revert should restore original content");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "original",
+            "revert should restore original content"
+        );
     }
 
     #[test]
@@ -236,12 +266,26 @@ mod tests {
 
         let target = tmp.path().join("a.txt");
         fs::write(&target, "v1").unwrap();
-        snapshot_and_write(&conn, edits_dir_str,
-            target.to_str().unwrap(), "v2", Some("first edit"), None).unwrap();
+        snapshot_and_write(
+            &conn,
+            edits_dir_str,
+            target.to_str().unwrap(),
+            "v2",
+            Some("first edit"),
+            None,
+        )
+        .unwrap();
 
         fs::write(&target, "v2").unwrap();
-        snapshot_and_write(&conn, edits_dir_str,
-            target.to_str().unwrap(), "v3", Some("second edit"), None).unwrap();
+        snapshot_and_write(
+            &conn,
+            edits_dir_str,
+            target.to_str().unwrap(),
+            "v3",
+            Some("second edit"),
+            None,
+        )
+        .unwrap();
 
         let edits = list_edits(&conn, 10).unwrap();
         assert_eq!(edits.len(), 2);
@@ -264,8 +308,33 @@ mod tests {
             "brand new content",
             None,
             None,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(fs::read_to_string(&target).unwrap(), "brand new content");
+    }
+
+    #[test]
+    fn test_revert_rejects_outside_jail_record() {
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO file_edits (id, file_path, backup_path, content_hash, summary, session_id, applied_at, reverted_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, NULL)",
+            rusqlite::params![
+                "poisoned",
+                "/tmp/ashley-outside-jail-test",
+                "/tmp/backup",
+                "",
+                chrono::Utc::now().to_rfc3339()
+            ],
+        )
+        .unwrap();
+
+        let err = revert_edit(&conn, "poisoned").unwrap_err().to_string();
+
+        assert!(
+            err.contains("Access denied"),
+            "outside-jail revert should be rejected, got {err}"
+        );
     }
 }

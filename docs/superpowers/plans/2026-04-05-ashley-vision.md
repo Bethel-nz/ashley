@@ -16,7 +16,7 @@
 
 **macOS Permission Note:** Screen capture requires Screen Recording permission (System Preferences → Privacy & Security → Screen Recording → add the terminal or app running `ashley-core`). Mouse/keyboard control requires Accessibility permission.
 
----
+
 
 ## File Map
 
@@ -43,7 +43,7 @@ ashley/
         └── builtin.ts                          MODIFY — add observe_screen, start_screen_watch, stop_screen_watch, control_window, mouse_action tools
 ```
 
----
+
 
 ## Prerequisites
 
@@ -64,7 +64,7 @@ curl -L 'https://huggingface.co/Xenova/mobileclip_s2/resolve/main/tokenizer.json
 - Screen Recording: System Preferences → Privacy & Security → Screen Recording
 - Accessibility: System Preferences → Privacy & Security → Accessibility
 
----
+
 
 ## Task 1: Cargo Dependencies
 
@@ -120,7 +120,7 @@ git add Cargo.toml ashley-core/Cargo.toml Cargo.lock
 git commit -m "chore: add xcap, enigo, base64 deps; enable memvid clip feature"
 ```
 
----
+
 
 ## Task 2: Screen Capture — `vision/capture.rs`
 
@@ -286,7 +286,7 @@ git add ashley-core/src/vision/ ashley-core/src/main.rs
 git commit -m "feat(vision): active-monitor capture → full PNG + resized JPEG under Groq 4MB limit"
 ```
 
----
+
 
 ## Task 3: Lazy CLIP Model — `vision/clip.rs`
 
@@ -405,7 +405,7 @@ git add ashley-core/src/vision/clip.rs
 git commit -m "feat(vision): lazy OnceLock CLIP model — loaded on first encode call"
 ```
 
----
+
 
 ## Task 4: Window & Mouse Control — `vision/window.rs`
 
@@ -538,7 +538,7 @@ git add ashley-core/src/vision/window.rs
 git commit -m "feat(vision): AppleScript window control + enigo mouse action"
 ```
 
----
+
 
 ## Task 5: Background Screen Watcher — `vision/watcher.rs`
 
@@ -657,7 +657,7 @@ git add ashley-core/src/vision/watcher.rs
 git commit -m "feat(vision): background screen watcher — CLIP embed on interval, zero LLM calls"
 ```
 
----
+
 
 ## Task 6: Memvid Screenshot Ingestion
 
@@ -747,7 +747,7 @@ git add ashley-core/src/memory/memvid.rs
 git commit -m "feat(vision): memvid ingest_screenshot — CLIP embed with lex fallback"
 ```
 
----
+
 
 ## Task 7: IPC Protocol — Vision Ops
 
@@ -845,7 +845,7 @@ git add ashley-core/src/ipc/protocol.rs
 git commit -m "feat(vision): IPC protocol — CaptureScreen, StartScreenWatch, StopScreenWatch, WindowControl, MouseAction"
 ```
 
----
+
 
 ## Task 8: IPC Handler + AppState Integration
 
@@ -1044,7 +1044,7 @@ git add ashley-core/src/ipc/handler.rs ashley-core/src/main.rs
 git commit -m "feat(vision): IPC handler — capture, watch, window, mouse; AppState.watch_active"
 ```
 
----
+
 
 ## Task 9: TypeScript Vision Tools
 
@@ -1244,7 +1244,7 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/tests/registry.test.t
 git commit -m "feat(vision): TypeScript vision tools — observe_screen, start/stop_screen_watch, control_window, mouse_action"
 ```
 
----
+
 
 ## Verification Plan
 

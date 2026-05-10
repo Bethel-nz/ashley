@@ -1,0 +1,406 @@
+import { createCliRenderer } from "@opentui/core";
+import { render } from "@opentui/solid";
+import { spawn, type ChildProcess } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AshleyBridge } from "../bridge";
+import { PlanExecutor } from "../executor";
+import { callLLM } from "../llm";
+import { AgentLoop } from "../loop";
+import { registerBuiltins } from "../tools/builtin";
+import { ToolManager } from "../tools/manager";
+import { ToolRegistry, type ApprovalFn } from "../tools/registry";
+import { ensureWikiDirs } from "../tools/wiki";
+import { IdleEngine } from "../idle";
+import { VoiceSession } from "../voice/voice-session";
+import { loadVoiceConfig } from "../voice/config";
+import { ElevenLabsTtsProvider } from "../voice/providers/elevenlabs-tts";
+import { SpeechRouter } from "../voice/speech-router";
+import { checkHealth, fetchStartupMessage } from "../startup";
+import { createTuiState } from "./state";
+import { TuiContext } from "./context";
+import { App } from "./app";
+
+// Start ashley-core with output suppressed (TUI owns the terminal)
+async function startCoreSilent(socketPath: string): Promise<ChildProcess> {
+	return new Promise((resolve, reject) => {
+		const core = spawn("cargo", ["run", "-p", "ashley-core", "--bin", "ashley-core"], {
+			cwd: new URL("../../../", import.meta.url).pathname,
+			stdio: ["inherit", "pipe", "pipe"], // capture stdout/stderr
+			env: { ...process.env, ASHLEY_SOCKET_PATH: socketPath },
+		});
+
+		let ready = false;
+
+		core.stdout?.on("data", (data: Buffer) => {
+			const msg = data.toString();
+			if (msg.includes("ASHLEY_READY") && !ready) {
+				ready = true;
+				resolve(core);
+			}
+			// Suppress all other core output — TUI owns the screen
+		});
+
+		core.stderr?.on("data", (data: Buffer) => {
+			// Suppress stderr too
+			const msg = data.toString();
+			if (msg.includes("ASHLEY_READY") && !ready) {
+				ready = true;
+				resolve(core);
+			}
+		});
+
+		core.once("error", reject);
+		core.once("exit", (code) => {
+			if (!ready) {
+				reject(new Error(`ashley-core exited before ready with code ${code}`));
+			}
+		});
+
+		// Timeout: if core doesn't start in 60s, abort
+		setTimeout(() => {
+			if (!ready) {
+				core.kill();
+				reject(new Error("ashley-core failed to start within 60s"));
+			}
+		}, 60_000);
+	});
+}
+
+export async function runTui() {
+	// Resource handles cleaned up by onDestroy. Forward-declared so onDestroy
+	// (defined inline below) can close over them as they're assigned.
+	let core: ChildProcess | null = null;
+	let idle: IdleEngine | null = null;
+	let voiceSession: VoiceSession | null = null;
+	// Current audio player (afplay) for TTS playback. We track it so:
+	//   1. A new utterance can interrupt the previous one (no overlap).
+	//   2. Barge-in (voice session flips to "listening") kills playback.
+	//   3. TUI shutdown stops any in-flight speech immediately.
+	let currentSpeaker: ChildProcess | null = null;
+
+	const playSpeech = (audioBase64: string, format: "mp3" = "mp3") => {
+		// Kill prior playback so a fast follow-up reply doesn't double-talk.
+		try { currentSpeaker?.kill(); } catch {}
+		const path = join(tmpdir(), `ashley-tts-${Date.now()}.${format}`);
+		writeFileSync(path, Buffer.from(audioBase64, "base64"));
+		// afplay is the macOS built-in. stdio:"ignore" keeps its output from
+		// corrupting the alt-screen if anything ever leaks.
+		currentSpeaker = spawn("afplay", [path], { stdio: "ignore" });
+		currentSpeaker.once("exit", () => {
+			currentSpeaker = null;
+		});
+	};
+
+	const stopSpeech = () => {
+		try { currentSpeaker?.kill(); } catch {}
+		currentSpeaker = null;
+	};
+
+	// TTS-on-typed-input mode. Independent from the full VoiceSession (which
+	// handles STT + wake + voice-originated turns). Gated on ASHLEY_TTS=true so
+	// you can validate the voice without setting up a microphone.
+	//
+	// Don't enable both ASHLEY_TTS and ASHLEY_VOICE together — voice-originated
+	// turns would synthesize audio twice (once via VoiceSession.maybeSpeak,
+	// once via this path).
+	const ttsEnabled = process.env.ASHLEY_TTS === "true";
+	const ttsProvider = ttsEnabled ? new ElevenLabsTtsProvider(loadVoiceConfig()) : null;
+	const ttsRouter = ttsEnabled
+		? new SpeechRouter(loadVoiceConfig().maxSpokenChars)
+		: null;
+
+	const speakReply = async (text: string) => {
+		if (!ttsProvider || !ttsRouter) return;
+		const decision = ttsRouter.decide(text);
+		// "text_only" for empty replies, "speak" otherwise (long replies get
+		// clipped at a sentence boundary by the router with "I kept the rest
+		// on screen" appended).
+		if (decision.mode !== "speak" || !decision.text) return;
+		try {
+			const bytes = await ttsProvider.synthesize(decision.text);
+			playSpeech(Buffer.from(bytes).toString("base64"));
+		} catch (e: any) {
+			// Don't break the TUI for a TTS failure — surface to the console
+			// overlay so it's visible if you press backtick to inspect.
+			console.error("[tts]", e?.message ?? String(e));
+		}
+	};
+
+	// OpenTUI owns the terminal lifecycle:
+	//   - exitOnCtrlC: Ctrl+C → renderer.destroy() (clean terminal restore).
+	//   - default exitSignals already handles SIGINT/SIGTERM/SIGHUP/etc., so
+	//     we don't add duplicate signal handlers (they'd race OpenTUI's own).
+	//   - onDestroy runs AFTER OpenTUI restores the terminal — perfect spot
+	//     for our app-specific resource teardown.
+	const renderer = await createCliRenderer({
+		exitOnCtrlC: true,
+		// Show debug info (file:line) on captured logs so we can trace render
+		// errors. Backtick toggles visibility (wired below).
+		consoleOptions: { startInDebugMode: true },
+		onDestroy: () => {
+			try { idle?.stop(); } catch {}
+			try { voiceSession?.close(); } catch {}
+			try { stopSpeech(); } catch {}
+			try { core?.kill(); } catch {}
+		},
+	});
+
+	// Diagnostic: backtick toggles OpenTUI's console overlay. While the TUI
+	// renders normally, console.error/log messages (including swallowed render
+	// errors from Solid) accumulate there. Press ` to inspect.
+	renderer.keyInput.on("keypress", (key) => {
+		if (key.name === "`" || key.sequence === "`") {
+			renderer.console.toggle();
+		}
+	});
+
+	// Copy-on-select: OpenTUI's raw mouse mode hijacks the terminal's native
+	// click-and-drag selection, so Ctrl+Shift+C / Cmd+C have nothing to copy.
+	// Forward the selection to the system clipboard via OSC 52 (works over SSH
+	// and through tmux when allowed). Terminals that opt out silently no-op.
+	renderer.on("selection", (selection) => {
+		const text = selection.getSelectedText();
+		if (text && renderer.isOsc52Supported()) {
+			renderer.copyToClipboardOSC52(text);
+		}
+	});
+	const store = createTuiState();
+	const { state, actions } = store;
+
+	// OpenTUI explicitly does NOT auto-handle uncaught errors (see Lifecycle
+	// docs). We must — otherwise an unhandled throw bypasses renderer.destroy()
+	// and leaves the terminal in raw/alt-screen mode.
+	process.on("uncaughtException", (err) => {
+		console.error(err);
+		renderer.destroy();
+		process.exit(1);
+	});
+
+	// Rejections are usually recoverable in long-lived async chains (idle,
+	// bridge push, fire-and-forget render). Log via the OpenTUI console
+	// overlay (which captures console.error) and keep running.
+	process.on("unhandledRejection", (err) => {
+		console.error("[unhandledRejection]", err);
+	});
+
+	let currentAssistantId: string | null = null;
+	let toolStartTimes = new Map<string, number>();
+
+	// Show "Starting..." immediately
+	actions.appendSystemMessage("Starting ashley-core...");
+
+	// Single entry point for every loop.turn — owns the isGenerating/mode/tool
+	// lifecycle so the user can always see whether work is in flight, including
+	// for synthetic turns (startup, idle, reminder) that don't go through the
+	// chat input. Returns the assistant reply on success, undefined otherwise.
+	const runTurn = async (
+		text: string,
+		opts?: Parameters<AgentLoop["turn"]>[1],
+	): Promise<string | undefined> => {
+		if (state.isGenerating) return; // never queue — drop instead
+		actions.setGenerating(true);
+		actions.setMode("thinking");
+		currentAssistantId = null;
+		try {
+			const reply = await loop.turn(text, opts);
+			// Fire-and-forget TTS so the text lands in the chat panel
+			// immediately and audio follows ~600ms behind. Gated on env
+			// flag (see ttsEnabled). Errors surface via console overlay.
+			if (reply) void speakReply(reply);
+			return reply;
+		} catch (e: any) {
+			actions.appendSystemMessage(`Error: ${e?.message ?? String(e)}`);
+			return undefined;
+		} finally {
+			actions.setGenerating(false);
+			actions.setMode("idle");
+			actions.clearTools();
+		}
+	};
+
+	const submitMessage = async (text: string) => {
+	        if (!text.trim()) return;
+	        actions.appendUserMessage(text);
+	        const reply = await runTurn(text);
+	        // onToken streams partial assistant content into a message; only append
+	        // the full reply if no streamed message was created (non-streaming path).
+	        if (typeof reply === "string" && !currentAssistantId) {
+	                actions.appendAssistantMessage(reply);
+	        }
+	};
+	// Render immediately — this takes over the terminal
+	render(
+		() => (
+			<TuiContext.Provider value={{ ...store, submitMessage } as any}>
+				<App />
+			</TuiContext.Provider>
+		),
+		renderer,
+	);
+
+	// ── 2. Start core (silently) ────────────────────────────────────────────
+	const socketPath = process.env.ASHLEY_SOCKET_PATH ?? "/tmp/ashley.sock";
+	const dataDir = process.env.ASHLEY_DATA_DIR ?? `${process.env.HOME}/.ashley`;
+
+	try {
+		core = await startCoreSilent(socketPath);
+		actions.appendSystemMessage("Core ready.");
+	} catch (e: any) {
+		actions.appendSystemMessage(`Core failed: ${e.message}`);
+		// renderer.destroy() runs onDestroy (which is a no-op here since core
+		// is null and idle/voice haven't been created yet) then restores the
+		// terminal. process.exit follows so index.ts doesn't continue.
+		renderer.destroy();
+		process.exit(1);
+	}
+
+	// ── 3. Connect bridge and build runtime ─────────────────────────────────
+	const bridge = new AshleyBridge(socketPath);
+	await bridge.connect();
+
+	await bridge.send({
+		op: "upsert_fact",
+		key: "last_session_at",
+		value: new Date().toISOString(),
+	});
+
+	ensureWikiDirs();
+	const registry = new ToolRegistry();
+	const executor = new PlanExecutor(bridge, registry);
+	const toolManager = new ToolManager(registry, bridge);
+	registerBuiltins(registry, bridge, executor, toolManager);
+
+	const loop = new AgentLoop({
+		bridge,
+		registry,
+		toolManager,
+		sessionId: `session-${Date.now()}`,
+		callLLM,
+		approve: async (name, input) => {
+			return new Promise<boolean>((resolve) => {
+				actions.requestApproval(name, input, resolve);
+			});
+		},
+		onToken: (token) => {
+			if (!currentAssistantId) {
+				currentAssistantId = actions.appendAssistantMessage(token);
+			} else {
+				const msg = state.messages.find((m) => m.id === currentAssistantId);
+				if (msg) {
+					actions.updateAssistantMessage(currentAssistantId, msg.content + token);
+				}
+			}
+		},
+		onToolContextChange: (event) => {
+			actions.setActiveTools(event.active, {
+				source: event.source,
+				loaded: event.loaded,
+			});
+		},
+		// TUI owns the alt-screen — silence the reflective stdout indicator.
+		// The whole turn already shows as "thinking" in StatusPanel.
+		reflectiveProgress: { onStart() {}, onEnd() {} },
+	});
+	await loop.init();
+
+	// ── 4. Health check (TUI-safe: returns data, never touches stdout) ──────
+	try {
+		const health = await checkHealth(bridge);
+		actions.appendSystemMessage(`Memory: ${health.summary}`);
+	} catch {
+		// Non-fatal
+	}
+
+	// ── 5. Tool tracking wrapper ────────────────────────────────────────────
+	const originalDispatch = registry.dispatch.bind(registry);
+	registry.dispatch = async function (
+		name: string,
+		input: Record<string, unknown>,
+		approve: any,
+	) {
+		actions.addTool(name);
+		toolStartTimes.set(name, Date.now());
+		try {
+			const result = await originalDispatch(name, input, approve);
+			const duration = Date.now() - (toolStartTimes.get(name) ?? Date.now());
+			actions.updateTool(name, "success", duration);
+			return result;
+		} catch (e) {
+			const duration = Date.now() - (toolStartTimes.get(name) ?? Date.now());
+			actions.updateTool(name, "error", duration);
+			throw e;
+		}
+	};
+
+	// ── 6. Idle engine ──────────────────────────────────────────────────────
+	idle = new IdleEngine(bridge, async (initiative) => {
+		// runTurn already drops if a turn is in flight; loop.isBusy is the
+		// agent-side check (covers the gap between turns where state.isGenerating
+		// briefly flips back to false but the loop is still tearing down).
+		if (loop.isBusy) return;
+		await runTurn(
+			`[SYSTEM: idle_initiative] You decided on your own to reach out. ` +
+				`Deliver this naturally to the user as if you just thought of it: "${initiative}"`,
+			{ synthetic: true, initiator: "idle" },
+		);
+	});
+	idle.start();
+
+	// ── 7. Reminder push handler ────────────────────────────────────────────
+	bridge.onPush(async (event) => {
+		if (event.op !== "due_reminder") return;
+		const { title, body } = event.data as { id: string; title: string; body: string };
+		actions.appendSystemMessage(`Reminder: ${title}${body ? ` — ${body}` : ""}`);
+		await runTurn(
+			`[SYSTEM: reminder_due] The following reminder just came due. ` +
+				`Call the notify tool with a natural, contextual message. ` +
+				`Reminder: "${title}"${body ? ` — ${body}` : ""}. ` +
+				`After notifying, briefly acknowledge it to the user.`,
+		);
+	});
+
+	// ── 8. Voice session (optional) ─────────────────────────────────────────
+	if (process.env.ASHLEY_VOICE === "true") {
+		voiceSession = new VoiceSession(loop, {
+			onEvent(event) {
+				if (event.type === "state") {
+					actions.setVoiceState(event.value as any);
+					// Barge-in: when STT goes back to "listening" while we're
+					// still playing the last reply, the user has started
+					// talking — cut the audio so they're not heard over.
+					if (event.value === "listening") stopSpeech();
+				}
+				if (event.type === "stt_partial") {
+					actions.setLiveTranscript(event.text);
+				}
+				if (event.type === "stt_final") {
+					actions.clearLiveTranscript();
+					actions.appendUserMessage(event.text);
+				}
+				if (event.type === "assistant_final") {
+					actions.appendAssistantMessage(event.text);
+				}
+				if (event.type === "tts_audio") {
+					// VoiceSession synthesizes via ELEVENLABS_VOICE_ID and
+					// emits base64 MP3 bytes. Pipe straight to afplay.
+					playSpeech(event.audio, event.format as "mp3");
+				}
+			},
+		});
+		actions.setVoiceEnabled(true);
+		await voiceSession.start();
+	}
+
+	// ── 9. Startup turn ─────────────────────────────────────────────────────
+	try {
+		const startupMessage = await fetchStartupMessage(bridge, dataDir);
+		await runTurn(startupMessage, { synthetic: true });
+	} catch (e) {
+		actions.appendSystemMessage("Startup greeting failed.");
+	}
+
+	// Lifecycle is owned by OpenTUI: signals → renderer.destroy → onDestroy
+	// (resource cleanup) → process exit with terminal restored.
+}

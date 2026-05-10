@@ -1,5 +1,6 @@
 import { decode, encode } from "@msgpack/msgpack";
 import type { Socket } from "bun";
+import { Perf } from "./perf";
 
 export interface BridgeResponse<T = unknown> {
 	ok: boolean;
@@ -62,10 +63,17 @@ export class AshleyBridge {
 	async send<T = unknown>(request: object): Promise<BridgeResponse<T>> {
 		if (!this.socket) throw new Error("bridge not connected");
 
+		// Use the op field as the perf label so we see one row per RPC kind.
+		// Falls back to "unknown" for malformed requests (which would error anyway).
+		const op = (request as { op?: string }).op ?? "unknown";
+		return Perf.time("ipc", op, () => this.sendInner<T>(request));
+	}
+
+	private async sendInner<T = unknown>(request: object): Promise<BridgeResponse<T>> {
 		const payload = Buffer.from(encode(request));
 		const lenBuf = Buffer.allocUnsafe(4);
 		lenBuf.writeUInt32BE(payload.length, 0);
-		this.socket.write(Buffer.concat([lenBuf, payload]));
+		this.socket!.write(Buffer.concat([lenBuf, payload]));
 
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {

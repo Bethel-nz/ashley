@@ -4,7 +4,7 @@
 **Status:** Approved
 **Inspired by:** Karpathy's LLM Knowledge Base pattern
 
----
+
 
 ## Overview
 
@@ -16,7 +16,7 @@ the wiki to ground her answers — exactly like Karpathy's `raw/ → wiki/ → o
 The wiki IS the coordinator. No separate coordinator model. No polling. Aurora reactive queries
 detect when scouts finish and trigger compilation automatically.
 
----
+
 
 ## Directory Structure
 
@@ -47,7 +47,7 @@ $ASHLEY_DATA_DIR/
 - Ashley never writes to `raw/` — only reads `wiki/` and writes `outputs/`
 - `outputs/` answers can be promoted back into `wiki/` by the compiler (Karpathy's compounding trick)
 
----
+
 
 ## Agent Hierarchy
 
@@ -81,13 +81,13 @@ Ashley (GPT-OSS-120B)
 
 **Model assignment rationale:**
 | Role | Model | Why |
-|---|---|---|
+||||
 | Ashley (brain) | `openai/gpt-oss-120b` | Built-in tools, strong reasoning, serial is fine for orchestration |
 | Research scouts | `meta-llama/llama-4-scout-17b-16e-instruct` | Parallel tool calls, multimodal |
 | Simple scrapers | `llama-3.1-8b-instant` | Cheap, fast, parallel tools — link scraping doesn't need big models |
 | Wiki compiler | `openai/gpt-oss-120b` | Needs strong synthesis across many sources |
 
----
+
 
 ## Aurora Collections
 
@@ -121,7 +121,7 @@ Dedup registry. Scouts check this before firing a search.
 
 TTL: 24 hours (Aurora query filters `searched_at > now - 24h`).
 
----
+
 
 ## New IPC Operations (Rust side)
 
@@ -143,7 +143,7 @@ TypeScript `onData` handler: if `_seq` not in pending map → route by `op` to p
 { op: "research_status", topic }           → { status, scout_count, compiled_at }
 ```
 
----
+
 
 ## New Agent Tools (TypeScript)
 
@@ -215,7 +215,7 @@ Reads `wiki/INDEX.md`. Returns list of topics with last-compiled date. Ashley sh
 
 Triggered manually or by a periodic Aurora worker (weekly). Uses GPT-OSS-120B to read all wiki files and produce a gap/contradiction report saved to `outputs/{topic}/health-{timestamp}.md`.
 
----
+
 
 ## Web Search Tool (prerequisite)
 
@@ -242,7 +242,7 @@ Scouts need a real search tool. Use Brave Search API (free tier: 2000 req/month)
 // Uses fetch() + basic HTML→markdown extraction (no headless browser needed for most sites)
 ```
 
----
+
 
 ## Wiki Compiler
 
@@ -258,7 +258,7 @@ After all scouts write raw files, the compiler runs:
 
 The compiler is just another `callLLM` call with a large context window — no separate process.
 
----
+
 
 ## Screen Observation — On-Demand (confirmed)
 
@@ -270,7 +270,7 @@ starts. If matched, inject an `observe_screen` call at the top of the turn's act
 
 No timer. No background watcher. On-demand only.
 
----
+
 
 ## Implementation Order
 
@@ -298,12 +298,12 @@ No timer. No background watcher. On-demand only.
 15. **Output promotion** — compiler promotes `outputs/` back into `wiki/`
 16. **Swap Ashley's model to GPT-OSS-120B** — after Phase 1-3 validated with Scout
 
----
+
 
 ## Cost Model (Groq, ~$20/month budget)
 
 | Operation | Model | Est. tokens | Freq |
-|---|---|---|---|
+|||||
 | Interactive turns | GPT-OSS-120B | ~2K in/out | 50/day |
 | Scout research (quick) | Llama-4-Scout × 3 | ~5K in/out each | 5/day |
 | Scout research (deep) | Llama-4-Scout × 5 | ~10K in/out each | 1/day |
@@ -313,7 +313,7 @@ No timer. No background watcher. On-demand only.
 
 **Dedup is the budget guardian** — if `list_wiki` shows topic is fresh, zero scout tokens spent.
 
----
+
 
 ## What We're NOT Building
 

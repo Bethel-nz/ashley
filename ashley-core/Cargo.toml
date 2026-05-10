@@ -19,9 +19,12 @@ base64      = { workspace = true }
 whisper-guard = { path = "../extras/minutes/crates/whisper-guard" }
 minutes-core = { path = "../extras/minutes/crates/core", default-features = false, features = ["streaming", "whisper"] }
 walkdir     = "2"
+dirs        = { workspace = true }
 sha2        = "0.10"
 dotenvy     = { workspace = true }
 rusqlite    = { version = "0.33", features = ["bundled"] }
+regex       = "1"
+tracing     = { workspace = true }
 
 notify-rust = "4"
 

@@ -3,13 +3,13 @@
 **Date:** 2026-04-04
 **Status:** Approved
 
----
+
 
 ## Overview
 
 Ashley is a local-first, proactive personal assistant with a slightly sassy mentor personality. She runs entirely on the user's machine. Her defining trait is genuine memory — she recalls past conversations, learns user preferences over time, and grounds every response in stored context rather than LLM hallucination. The source of truth is always the database, never the model's weights.
 
----
+
 
 ## Architecture
 
@@ -32,14 +32,14 @@ Rust Process (ashley-core)
 - On crash: Rust restarts and replays Aurora WAL + Memvid WAL automatically. No data loss.
 - Personality lives in a static system prompt. Memory makes Ashley informed; the prompt makes her herself.
 
----
+
 
 ## Memory Model
 
 Modelled on human memory consolidation:
 
 | Human Memory | Ashley | Store |
-|---|---|---|
+||||
 | Working memory | Active context window | LLM tokens |
 | Episodic memory | Past conversations, timestamped | Memvid (.mv2) |
 | Semantic memory | Facts, tasks, preferences, tool history | Aurora DB |
@@ -51,7 +51,7 @@ Modelled on human memory consolidation:
 
 Raw turns go to Aurora first. Memvid only receives summarized frames — never raw data.
 
----
+
 
 ## Memory Retrieval Flow
 
@@ -77,7 +77,7 @@ Raw turn appended to Aurora (unsummarized)
 
 The memory block has a hard token cap to ensure retrieval never blows out the context window regardless of which model is active.
 
----
+
 
 ## Summary Pipeline (Memory Consolidation)
 
@@ -102,7 +102,7 @@ Aurora: update summary_state checkpoint
 
 **Crash safety:** Both stores have embedded WAL. On restart the worker reads the checkpoint and reprocesses from the last committed offset. Worst case: a duplicate summary — deduplicated by checking if a Memvid frame with the same turn ID range already exists before writing.
 
----
+
 
 ## Bun Agent Loop
 
@@ -116,7 +116,7 @@ Aurora: update summary_state checkpoint
 6. COMMIT    → socket.send({ op: "append_turn", user, ashley, tools_used })
 ```
 
----
+
 
 ## IPC Protocol
 
@@ -129,25 +129,25 @@ Aurora: update summary_state checkpoint
   - `query` — arbitrary Aurora AQL query
 - **Response:** MessagePack object with `ok: bool`, `data: ...`, `error?: string`
 
----
+
 
 ## Model Selection
 
 | Task | Model | Notes |
-|---|---|---|
+||||
 | Main responses | Claude Haiku 4.5 | Swap to Grok 4.1 (2M ctx) when viable |
 | Summarization | Groq llama-3.1-8b or similar | Cheap, fast, async |
 | Embeddings | BGE-small via Memvid `vec` feature | Local ONNX, free, offline |
 
 Batch mode for Haiku 4.5 halves input cost ($1 → $0.50/MTok). Use for summarization if Groq adds latency concerns.
 
----
+
 
 ## Personality
 
 Ashley's personality is defined entirely in `system_prompt.ts` — a static string. It never enters the database. Traits: proactive, slightly sassy, mentor-like, direct. Memory retrieval makes her contextually aware; the system prompt makes her consistent.
 
----
+
 
 ## Future: Swift Overlay
 
@@ -161,7 +161,7 @@ Bun Agent Loop
 Rust (Aurora + Memvid + Summary Worker)
 ```
 
----
+
 
 ## Out of Scope (This Spec)
 

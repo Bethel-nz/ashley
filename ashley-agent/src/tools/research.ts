@@ -15,8 +15,10 @@
 
 import Groq from "groq-sdk";
 import { MODEL_RESEARCH } from "../constants";
+import type { AshleyBridge } from "../bridge";
 import type { ToolRegistry } from "./registry";
 import { topicSlug, writeScoutFindings } from "./wiki";
+import { shouldResearch } from "../eu";
 
 function makeGroqClient(): Groq {
   return new Groq({
@@ -123,7 +125,7 @@ function scoutToMarkdown(
 
 // ── Tool registration ─────────────────────────────────────────────────────────
 
-export function registerResearchTools(registry: ToolRegistry): void {
+export function registerResearchTools(registry: ToolRegistry, bridge: AshleyBridge): void {
   registry.register({
     name: "research_task",
     description:
@@ -163,6 +165,19 @@ export function registerResearchTools(registry: ToolRegistry): void {
       const question = input.question as string;
       const depth = (input.depth as string) ?? "quick";
       const url = input.url as string | undefined;
+
+      // ── EU gate ────────────────────────────────────────────────────────────
+      // Ask ashley-core (Rust) to calculate the mathematical EU of this action.
+      const decision = await shouldResearch(bridge, depth as "quick" | "deep");
+      if (!decision.proceed) {
+        return {
+          topic,
+          skipped: true,
+          reason: decision.reason,
+          findings: `Research skipped: ${decision.reason}. Try browser_task for a targeted lookup.`,
+        };
+      }
+
       const n = depth === "deep" ? 4 : 2;
       const slug = topicSlug(topic);
       const angles = defaultAngles(n);

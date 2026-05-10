@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (`walkdir`, `sha2`, `chrono`, Aurora DB AQL), TypeScript/Bun, existing IPC MessagePack framing.
 
----
+
 
 ## File Structure
 
@@ -28,7 +28,7 @@
 - `ashley-agent/src/tools/builtin.ts` — import and call `registerFilesystemTools`
 - `ashley-agent/src/tools/research.ts` — add optional `url` param to scout
 
----
+
 
 ## Task 0: Dependencies + Schema + AppState
 
@@ -138,7 +138,7 @@ git add ashley-core/Cargo.toml ashley-core/src/memory/schema.rs \
 git commit -m "feat(fs): scaffold fs module, add file_index/file_edits schema, data_dir to AppState"
 ```
 
----
+
 
 ## Task 1: Shadow Index (`fs/index.rs`)
 
@@ -431,7 +431,7 @@ git add ashley-core/src/fs/index.rs ashley-core/Cargo.lock
 git commit -m "feat(fs): shadow index — scan safe zones and search by filename"
 ```
 
----
+
 
 ## Task 2: Jailed Read (`fs/access.rs`)
 
@@ -632,7 +632,7 @@ git add ashley-core/src/fs/access.rs
 git commit -m "feat(fs): jailed file read — path validation and chunked content return"
 ```
 
----
+
 
 ## Task 3: Edit History (`fs/edits.rs`)
 
@@ -1003,7 +1003,7 @@ git add ashley-core/src/fs/edits.rs
 git commit -m "feat(fs): edit history — snapshot, write, list, revert"
 ```
 
----
+
 
 ## Task 4: IPC Protocol + Handler
 
@@ -1266,7 +1266,7 @@ git add ashley-core/src/ipc/protocol.rs ashley-core/src/ipc/handler.rs
 git commit -m "feat(fs): IPC ops IndexFilesystem, FindFile, ReadFile, WriteFile, ListEdits, RevertEdit"
 ```
 
----
+
 
 ## Task 5: TypeScript Tools (`filesystem.ts`)
 
@@ -1589,7 +1589,7 @@ git add ashley-agent/src/tools/filesystem.ts \
 git commit -m "feat(fs): TypeScript filesystem tools — find, read, write, list_edits, revert"
 ```
 
----
+
 
 ## Task 6: Scout URL Parameter
 
@@ -1674,7 +1674,7 @@ git add ashley-agent/src/tools/research.ts
 git commit -m "feat(research): optional url param — scouts navigate to a specific page before researching"
 ```
 
----
+
 
 ## Self-Review
 

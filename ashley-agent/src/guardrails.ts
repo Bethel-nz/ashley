@@ -10,6 +10,9 @@
 //   ASHLEY_MAX_EVAL_PASSES     — max self-evaluation rounds per turn (default 2)
 //   ASHLEY_EVAL_ENABLED        — enable evaluate_own_response (default true)
 //   ASHLEY_REFLECTIVE_ENABLED  — enable fact-consistency check (default true)
+//   ASHLEY_PROGRESS_WINDOW     — sliding-window size for plan progress checks (default 4)
+//   ASHLEY_PROGRESS_THRESHOLD  — min score (0–1) before halting plan (default 0.25)
+//   ASHLEY_PROGRESS_ENABLED    — enable sliding-window progress gauge (default true)
 
 export interface Guardrails {
 	maxReactTurns: number;
@@ -19,6 +22,9 @@ export interface Guardrails {
 	maxEvalPasses: number;
 	evalEnabled: boolean;
 	reflectiveEnabled: boolean;
+	progressWindowSize: number;
+	progressThreshold: number;
+	progressEnabled: boolean;
 }
 
 function envInt(key: string, fallback: number): number {
@@ -45,5 +51,13 @@ export function getGuardrails(): Guardrails {
 		maxEvalPasses: envInt("ASHLEY_MAX_EVAL_PASSES", 2),
 		evalEnabled: envBool("ASHLEY_EVAL_ENABLED", true),
 		reflectiveEnabled: envBool("ASHLEY_REFLECTIVE_ENABLED", true),
+		progressWindowSize: envInt("ASHLEY_PROGRESS_WINDOW", 4),
+		progressThreshold: (() => {
+			const v = process.env.ASHLEY_PROGRESS_THRESHOLD;
+			if (!v) return 0.25;
+			const n = parseFloat(v);
+			return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.25;
+		})(),
+		progressEnabled: envBool("ASHLEY_PROGRESS_ENABLED", true),
 	};
 }

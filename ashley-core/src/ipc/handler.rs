@@ -1,39 +1,51 @@
 // ashley-core/src/ipc/handler.rs
-use aurora_db::Aurora;
+use crate::eu::{ConversationTurn, EuConfig, ExpectedUtilityCalculator};
+use crate::fs::{
+    access::read_file_safe,
+    db::open_files_db,
+    edits::{list_edits, revert_edit as fs_revert_edit, snapshot_and_write},
+    grep::grep_file,
+    index::{find_file as fs_find_file, scan_zone},
+    outline::get_file_outline,
+};
 use crate::ipc::protocol::{Request, Response};
 use crate::memory::{
-    memvid::MemvidStore,
-    recall::recall,
-    turns::{append_turn, fetch_recent, search_turns},
-    facts::{upsert_fact, delete_fact, fetch_all_facts},
-    commitments::{create_commitment, list_commitments, update_commitment_status},
-    reminders::create_reminder,
-    plans::{create_plan, get_plan, list_plans, reset_plan, update_step, complete_plan, skip_step, patch_step_input, StepDef as PlanStepDef},
-    goals::{create_goal, update_goal_progress, list_goals},
     agenda::get_agenda,
-    personality,
+    commitments::{create_commitment, list_commitments, update_commitment_status},
+    facts::increment_turn_count,
+    facts::{delete_fact, fetch_all_facts, upsert_fact},
+    goals::{create_goal, list_goals, update_goal_progress},
+    memvid::MemvidStore,
     people::{self, Contact},
+    personality,
+    plans::{
+        complete_plan, create_plan, get_plan, list_plans, patch_step_input, reset_plan, skip_step,
+        update_step, StepDef as PlanStepDef,
+    },
+    recall::recall,
+    reminders::create_reminder,
+    tool_usage::{get_tool_usage, list_tool_usage, record_tool_usage},
+    turns::{append_turn, fetch_recent, search_turns},
 };
-use crate::fs::{
-    db::open_files_db,
-    index::{scan_zone, find_file as fs_find_file},
-    access::read_file_safe,
-    edits::{snapshot_and_write, list_edits, revert_edit as fs_revert_edit},
-};
-use crate::worker::hooks::{stamp_last_ashley_message, stamp_last_user_message, send_notification};
+use crate::provider::{LlmProvider, OpenAiCompatibleProvider};
 use crate::vision::watcher::{start_watch, stop_watch, WatchFlag};
-use crate::vision::{capture, window::{self, get_active_app}};
+use crate::vision::{
+    capture,
+    window::{self, get_active_app},
+};
+use crate::worker::hooks::{send_notification, stamp_last_ashley_message, stamp_last_user_message};
+use aurora_db::Aurora;
 use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{mpsc, Mutex};
 
 pub struct AppState {
-    pub db:           Aurora,
-    pub memvid:       Arc<Mutex<MemvidStore>>,
+    pub db: Aurora,
+    pub memvid: Arc<Mutex<MemvidStore>>,
     pub watch_active: WatchFlag,
     /// Write channel to the currently connected client (None when no client connected).
     /// Used by push_event() to send unsolicited frames.
-    pub conn_tx:      Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
-    pub data_dir:     String,
+    pub conn_tx: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
+    pub data_dir: String,
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Response {
@@ -43,9 +55,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             let mut mv = state.memvid.lock().await;
             match recall(&state.db, Some(&mut *mv), &query, top_k as usize).await {
                 Ok(result) => {
-                    crate::dbg!("recall:ok", "facts={} episodes={}",
-                        result.facts.len(), result.episodes.len());
-                    Response::ok(serde_json::to_value(result).unwrap())
+                    crate::dbg!(
+                        "recall:ok",
+                        "facts={} episodes={}",
+                        result.facts.len(),
+                        result.episodes.len()
+                    );
+                    Response::json(result)
                 }
                 Err(e) => {
                     crate::dbg!("recall:err", "{e}");
@@ -61,40 +77,60 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 Err(e) => Response::err(e.to_string()),
             }
         }
-        Request::UpdateGoalProgress { id, status, progress_note } => {
+        Request::UpdateGoalProgress {
+            id,
+            status,
+            progress_note,
+        } => {
             crate::dbg!("update_goal_progress", "id={:?} status={:?}", id, status);
             match update_goal_progress(&state.db, &id, &status, progress_note.as_deref()).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
         Request::ListGoals { status } => {
             crate::dbg!("list_goals", "status={:?}", status);
             match list_goals(&state.db, &status).await {
-                Ok(records) => Response::ok(serde_json::to_value(records).unwrap()),
-                Err(e)      => Response::err(e.to_string()),
+                Ok(records) => Response::json(records),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
         Request::GetAgenda => {
             crate::dbg!("get_agenda", "");
             match get_agenda(&state.db).await {
-                Ok(items) => Response::ok(serde_json::to_value(items).unwrap()),
-                Err(e)    => Response::err(e.to_string()),
+                Ok(items) => Response::json(items),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::AppendTurn { session_id, user_msg, ashley_msg, tools_used } => {
-            crate::dbg!("append_turn", "session={} tools={:?}", session_id, tools_used);
+        Request::AppendTurn {
+            session_id,
+            user_msg,
+            ashley_msg,
+            tools_used,
+        } => {
+            crate::dbg!(
+                "append_turn",
+                "session={} tools={:?}",
+                session_id,
+                tools_used
+            );
             match append_turn(&state.db, &session_id, &user_msg, &ashley_msg, &tools_used).await {
                 Ok(_) => {
                     crate::dbg!("append_turn:ok", "persisted");
+                    // Bump global turn counter for interaction-volume-based decay
+                    if let Err(e) = increment_turn_count(&state.db).await {
+                        eprintln!("[turn_count] increment failed (non-fatal): {e}");
+                    }
                     // Write raw turn to Memvid for full-history semantic search.
                     // Fire-and-forget: a Memvid write failure must not fail the turn.
                     {
                         let timestamp = chrono::Utc::now().to_rfc3339();
                         let mut mv = state.memvid.lock().await;
-                        if let Err(e) = mv.put_raw_turn(&user_msg, &ashley_msg, &session_id, &timestamp) {
+                        if let Err(e) =
+                            mv.put_raw_turn(&user_msg, &ashley_msg, &session_id, &timestamp)
+                        {
                             eprintln!("[memvid] put_raw_turn failed (non-fatal): {e}");
                         }
                     }
@@ -124,7 +160,11 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
-        Request::CreateCommitment { action, logic, deadline } => {
+        Request::CreateCommitment {
+            action,
+            logic,
+            deadline,
+        } => {
             crate::dbg!("create_commitment", "action={:?}", action);
             match create_commitment(&state.db, &action, &logic, deadline.as_deref()).await {
                 Ok(id) => {
@@ -141,15 +181,15 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::ListCommitments { status } => {
             crate::dbg!("list_commitments", "status={:?}", status);
             match list_commitments(&state.db, &status).await {
-                Ok(items) => Response::ok(serde_json::to_value(items).unwrap()),
-                Err(e)    => Response::err(e.to_string()),
+                Ok(items) => Response::json(items),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
         Request::UpdateCommitment { id, status } => {
             crate::dbg!("update_commitment", "id={:?} status={:?}", id, status);
             match update_commitment_status(&state.db, &id, &status).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -158,12 +198,17 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("search_chats", "query={:?} limit={}", query, limit);
             match search_turns(&state.db, &query, limit as usize).await {
                 Ok(turns) => {
-                    let data: Vec<serde_json::Value> = turns.into_iter().map(|t| serde_json::json!({
-                        "session_id": t.session_id,
-                        "user_msg":   t.user_msg,
-                        "ashley_msg": t.ashley_msg,
-                        "created_at": t.created_at,
-                    })).collect();
+                    let data: Vec<serde_json::Value> = turns
+                        .into_iter()
+                        .map(|t| {
+                            serde_json::json!({
+                                "session_id": t.session_id,
+                                "user_msg":   t.user_msg,
+                                "ashley_msg": t.ashley_msg,
+                                "created_at": t.created_at,
+                            })
+                        })
+                        .collect();
                     Response::ok(serde_json::json!(data))
                 }
                 Err(e) => Response::err(e.to_string()),
@@ -175,12 +220,17 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             let mut mv = state.memvid.lock().await;
             match mv.search_raw(&query, top_k as usize) {
                 Ok(hits) => {
-                    let data: Vec<serde_json::Value> = hits.into_iter().map(|h| serde_json::json!({
-                        "text":       h.text,
-                        "session_id": h.session_id,
-                        "timestamp":  h.timestamp,
-                        "type":       h.frame_type,
-                    })).collect();
+                    let data: Vec<serde_json::Value> = hits
+                        .into_iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "text":       h.text,
+                                "session_id": h.session_id,
+                                "timestamp":  h.timestamp,
+                                "type":       h.frame_type,
+                            })
+                        })
+                        .collect();
                     crate::dbg!("recall_full:ok", "hits={}", data.len());
                     Response::ok(serde_json::json!(data))
                 }
@@ -191,19 +241,33 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
-        Request::RecallByDate { query, start_iso, end_iso, top_k } => {
-            crate::dbg!("recall_by_date", "query={:?} range=[{}, {}]", query, start_iso, end_iso);
+        Request::RecallByDate {
+            query,
+            start_iso,
+            end_iso,
+            top_k,
+        } => {
+            crate::dbg!(
+                "recall_by_date",
+                "query={:?} range=[{}, {}]",
+                query,
+                start_iso,
+                end_iso
+            );
             let mut mv = state.memvid.lock().await;
             match mv.search_by_date_range(&query, top_k as usize, &start_iso, &end_iso) {
                 Ok(hits) => {
-                    let episodes: Vec<serde_json::Value> = hits.iter().map(|h| {
-                        serde_json::json!({
-                            "text":       h.text,
-                            "session_id": h.session_id,
-                            "timestamp":  h.timestamp,
-                            "frame_type": h.frame_type,
+                    let episodes: Vec<serde_json::Value> = hits
+                        .iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "text":       h.text,
+                                "session_id": h.session_id,
+                                "timestamp":  h.timestamp,
+                                "frame_type": h.frame_type,
+                            })
                         })
-                    }).collect();
+                        .collect();
                     crate::dbg!("recall_by_date:ok", "hits={}", episodes.len());
                     Response::ok(serde_json::json!({ "episodes": episodes }))
                 }
@@ -214,8 +278,18 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
-        Request::BrowseHistory { since_iso, until_iso, limit } => {
-            crate::dbg!("browse_history", "range=[{}, {}] limit={}", since_iso, until_iso, limit);
+        Request::BrowseHistory {
+            since_iso,
+            until_iso,
+            limit,
+        } => {
+            crate::dbg!(
+                "browse_history",
+                "range=[{}, {}] limit={}",
+                since_iso,
+                until_iso,
+                limit
+            );
             let mut mv = state.memvid.lock().await;
             match mv.timeline_range(&since_iso, &until_iso, limit) {
                 Ok(entries) => {
@@ -229,17 +303,32 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
-        Request::RecallScoped { query, scope, top_k } => {
-            crate::dbg!("recall_scoped", "query={:?} scope={:?} top_k={}", query, scope, top_k);
+        Request::RecallScoped {
+            query,
+            scope,
+            top_k,
+        } => {
+            crate::dbg!(
+                "recall_scoped",
+                "query={:?} scope={:?} top_k={}",
+                query,
+                scope,
+                top_k
+            );
             let mut mv = state.memvid.lock().await;
             match mv.search_scoped(&query, top_k as usize, &scope) {
                 Ok(hits) => {
-                    let data: Vec<serde_json::Value> = hits.iter().map(|h| serde_json::json!({
-                        "text":       h.text,
-                        "session_id": h.session_id,
-                        "timestamp":  h.timestamp,
-                        "frame_type": h.frame_type,
-                    })).collect();
+                    let data: Vec<serde_json::Value> = hits
+                        .iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "text":       h.text,
+                                "session_id": h.session_id,
+                                "timestamp":  h.timestamp,
+                                "frame_type": h.frame_type,
+                            })
+                        })
+                        .collect();
                     crate::dbg!("recall_scoped:ok", "hits={}", data.len());
                     Response::ok(serde_json::json!(data))
                 }
@@ -256,17 +345,20 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 Ok(c) => c,
                 Err(e) => return Response::err(e.to_string()),
             };
-            let home = std::env::var("HOME").unwrap_or_default();
+            let home = match home_dir_string() {
+                Ok(home) => home,
+                Err(e) => return Response::err(e),
+            };
             let zones = [
-                ("dev",       format!("{}/dev",       home)),
+                ("dev", format!("{}/dev", home)),
                 ("documents", format!("{}/Documents", home)),
                 ("downloads", format!("{}/Downloads", home)),
-                ("music",     format!("{}/Music",     home)),
+                ("music", format!("{}/Music", home)),
             ];
             let mut total = 0usize;
             for (zone_name, zone_path) in &zones {
                 match scan_zone(&conn, zone_name, zone_path) {
-                    Ok(n)  => total += n,
+                    Ok(n) => total += n,
                     Err(e) => eprintln!("[fs] scan_zone {zone_name} error: {e}"),
                 }
             }
@@ -283,7 +375,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match fs_find_file(&conn, &query, top_k as usize) {
                 Ok(files) => {
                     crate::dbg!("find_file:ok", "results={}", files.len());
-                    Response::ok(serde_json::to_value(files).unwrap())
+                    Response::json(files)
                 }
                 Err(e) => {
                     crate::dbg!("find_file:err", "{e}");
@@ -296,8 +388,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("read_file", "path={:?} max_lines={:?}", path, max_lines);
             match read_file_safe(&path, max_lines.map(|n| n as usize)) {
                 Ok(result) => {
-                    crate::dbg!("read_file:ok", "lines={}/{}", result.shown_lines, result.total_lines);
-                    Response::ok(serde_json::to_value(result).unwrap())
+                    crate::dbg!(
+                        "read_file:ok",
+                        "lines={}/{}",
+                        result.shown_lines,
+                        result.total_lines
+                    );
+                    Response::json(result)
                 }
                 Err(e) => {
                     crate::dbg!("read_file:err", "{e}");
@@ -306,12 +403,70 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
-        Request::WriteFile { path, content, summary, session_id } => {
+        Request::GrepFile {
+            path,
+            pattern,
+            context_lines,
+            max_matches,
+            case_sensitive,
+        } => {
+            crate::dbg!("grep_file", "path={:?} pattern={:?}", path, pattern);
+            if !crate::fs::access::is_jailed(std::path::Path::new(&path)) {
+                return Response::err(format!(
+                    "Access denied: {} is outside the mapped workspace.",
+                    path
+                ));
+            }
+            match grep_file(
+                &path,
+                &pattern,
+                context_lines as usize,
+                max_matches as usize,
+                case_sensitive,
+            ) {
+                Ok(result) => {
+                    crate::dbg!("grep_file:ok", "matches={}", result.total_matches);
+                    Response::json(result)
+                }
+                Err(e) => {
+                    crate::dbg!("grep_file:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::GetFileOutline { path } => {
+            crate::dbg!("get_file_outline", "path={:?}", path);
+            if !crate::fs::access::is_jailed(std::path::Path::new(&path)) {
+                return Response::err(format!(
+                    "Access denied: {} is outside the mapped workspace.",
+                    path
+                ));
+            }
+            match get_file_outline(&path) {
+                Ok(result) => {
+                    crate::dbg!("get_file_outline:ok", "items={}", result.items.len());
+                    Response::json(result)
+                }
+                Err(e) => {
+                    crate::dbg!("get_file_outline:err", "{e}");
+                    Response::err(e.to_string())
+                }
+            }
+        }
+
+        Request::WriteFile {
+            path,
+            content,
+            summary,
+            session_id,
+        } => {
             crate::dbg!("write_file", "path={:?}", path);
             // Jail check before writing
             if !crate::fs::access::is_jailed(std::path::Path::new(&path)) {
                 return Response::err(format!(
-                    "Access denied: {} is outside the mapped workspace.", path
+                    "Access denied: {} is outside the mapped workspace.",
+                    path
                 ));
             }
             let conn = match open_files_db(&state.data_dir) {
@@ -345,8 +500,8 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 Err(e) => return Response::err(e.to_string()),
             };
             match list_edits(&conn, limit as usize) {
-                Ok(records) => Response::ok(serde_json::to_value(records).unwrap()),
-                Err(e)      => Response::err(e.to_string()),
+                Ok(records) => Response::json(records),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
@@ -357,7 +512,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 Err(e) => return Response::err(e.to_string()),
             };
             match fs_revert_edit(&conn, &edit_id) {
-                Ok(_)  => Response::ok(serde_json::json!({ "reverted": edit_id })),
+                Ok(_) => Response::ok(serde_json::json!({ "reverted": edit_id })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -386,9 +541,9 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::CaptureScreen { describe } => {
             crate::dbg!("capture_screen", "describe={describe}");
 
-            // 1. Capture: full PNG for CLIP, vision_jpeg for Groq (stays under 4MB base64 limit)
+            // 1. Capture: full PNG for CLIP, provider-sized JPEG for vision LLM.
             let capture = match capture::capture_active_screen() {
-                Ok(c)  => c,
+                Ok(c) => c,
                 Err(e) => return Response::err(format!("capture failed: {e}")),
             };
 
@@ -402,17 +557,17 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
 
             // 3. Optionally call vision LLM for text description.
-            // Always uses llama-4-scout — the only Groq model with vision support.
             // Decoupled from PROVIDER_MODEL so switching the main model doesn't break vision.
             let description = if describe {
-                let api_key  = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
-                let model    = std::env::var("ASHLEY_VISION_MODEL")
+                let api_key = std::env::var("PROVIDER_API_KEY").unwrap_or_default();
+                let model = std::env::var("ASHLEY_VISION_MODEL")
                     .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".into());
                 let base_url = std::env::var("PROVIDER_BASE_URL")
                     .unwrap_or_else(|_| "https://api.groq.com/openai/v1".into());
+                let provider = OpenAiCompatibleProvider::new(api_key, base_url);
 
-                match describe_screen(&capture.vision_jpeg, &api_key, &model, &base_url).await {
-                    Ok(d)  => d,
+                match describe_screen(&provider, &capture.vision_jpeg, &model).await {
+                    Ok(d) => d,
                     Err(e) => format!("[vision LLM unavailable: {e}]"),
                 }
             } else {
@@ -452,18 +607,24 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             let mut failed = 0;
 
             // Expand ~ to HOME for the rust side if passed
-            let expanded_path = if dir_path.starts_with("~/") {
-                let home = std::env::var("HOME").unwrap_or_default();
-                dir_path.replacen("~", &home, 1)
-            } else {
-                dir_path.clone()
+            let expanded_path = match expand_home_path(&dir_path) {
+                Ok(path) => path,
+                Err(e) => return Response::err(e),
             };
 
-            let walker = walkdir::WalkDir::new(&expanded_path).into_iter().filter_map(|e| e.ok());
+            let walker = walkdir::WalkDir::new(&expanded_path)
+                .into_iter()
+                .filter_map(|e| e.ok());
             for entry in walker {
-                if !entry.file_type().is_file() { continue; }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
                 let path = entry.path();
-                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
                 if ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" {
                     let mut mv = state.memvid.lock().await;
                     if mv.ingest_photo(path.to_str().unwrap_or_default()).is_ok() {
@@ -477,19 +638,30 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             Response::ok(serde_json::json!({ "ingested": total, "failed": failed }))
         }
 
-        Request::WindowControl { app_name, action, x, y } => {
+        Request::WindowControl {
+            app_name,
+            action,
+            x,
+            y,
+        } => {
             crate::dbg!("window_control", "app={app_name:?} action={action:?}");
             match window::window_control(&action, &app_name, x, y) {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::MouseAction { action: _, x, y, coordinate: _, button } => {
+        Request::MouseAction {
+            action: _,
+            x,
+            y,
+            coordinate: _,
+            button,
+        } => {
             crate::dbg!("mouse_action", "x={x:?} y={y:?} button={button:?}");
             let (mx, my) = (x.unwrap_or(0), y.unwrap_or(0));
             match window::mouse_action(mx, my, &button) {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -497,7 +669,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::DeleteFact { key } => {
             crate::dbg!("delete_fact", "key={:?}", key);
             match delete_fact(&state.db, &key).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -505,46 +677,77 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::GetActiveApp => {
             crate::dbg!("get_active_app", "");
             match get_active_app() {
-                Ok(app)  => Response::ok(serde_json::json!({ "app": app })),
-                Err(e)   => Response::err(e.to_string()),
+                Ok(app) => Response::ok(serde_json::json!({ "app": app })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::CreateReminder { title, body, remind_at } => {
+        Request::CreateReminder {
+            title,
+            body,
+            remind_at,
+        } => {
             crate::dbg!("create_reminder", "title={:?} at={:?}", title, remind_at);
             match create_reminder(&state.db, &title, body.as_deref(), &remind_at).await {
-                Ok(id)  => Response::ok(serde_json::json!({ "id": id })),
-                Err(e)  => Response::err(e.to_string()),
+                Ok(id) => Response::ok(serde_json::json!({ "id": id })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::CreatePlan { name, goal, trigger_kind, steps } => {
+        Request::CreatePlan {
+            name,
+            goal,
+            trigger_kind,
+            steps,
+        } => {
             crate::dbg!("create_plan", "name={:?} steps={}", name, steps.len());
-            let step_defs = steps.into_iter().map(|s| PlanStepDef {
-                step_id:    s.step_id,
-                tool:       s.tool,
-                input_json: s.input_json,
-                depends_on: s.depends_on,
-            }).collect();
+            let step_defs = steps
+                .into_iter()
+                .map(|s| PlanStepDef {
+                    step_id: s.step_id,
+                    tool: s.tool,
+                    input_json: s.input_json,
+                    depends_on: s.depends_on,
+                })
+                .collect();
             match create_plan(&state.db, &name, &goal, &trigger_kind, step_defs).await {
-                Ok(id)  => Response::ok(serde_json::json!({ "id": id })),
-                Err(e)  => Response::err(e.to_string()),
+                Ok(id) => Response::ok(serde_json::json!({ "id": id })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
         Request::GetPlan { id } => {
             crate::dbg!("get_plan", "id={:?}", id);
             match get_plan(&state.db, &id).await {
-                Ok(Some(plan)) => Response::ok(serde_json::to_value(plan).unwrap()),
-                Ok(None)       => Response::err(format!("plan not found: {id}")),
-                Err(e)         => Response::err(e.to_string()),
+                Ok(Some(plan)) => Response::json(plan),
+                Ok(None) => Response::err(format!("plan not found: {id}")),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::UpdatePlanStep { plan_id, step_id, status, result_json } => {
-            crate::dbg!("update_plan_step", "plan={:?} step={:?} status={:?}", plan_id, step_id, status);
-            match update_step(&state.db, &plan_id, &step_id, &status, result_json.as_deref()).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+        Request::UpdatePlanStep {
+            plan_id,
+            step_id,
+            status,
+            result_json,
+        } => {
+            crate::dbg!(
+                "update_plan_step",
+                "plan={:?} step={:?} status={:?}",
+                plan_id,
+                step_id,
+                status
+            );
+            match update_step(
+                &state.db,
+                &plan_id,
+                &step_id,
+                &status,
+                result_json.as_deref(),
+            )
+            .await
+            {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -552,7 +755,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::CompletePlan { id, status } => {
             crate::dbg!("complete_plan", "id={:?} status={:?}", id, status);
             match complete_plan(&state.db, &id, &status).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -560,23 +763,33 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::ListPlans { status } => {
             crate::dbg!("list_plans", "status={:?}", status);
             match list_plans(&state.db, &status).await {
-                Ok(plans) => Response::ok(serde_json::to_value(plans).unwrap()),
-                Err(e)    => Response::err(e.to_string()),
+                Ok(plans) => Response::json(plans),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
         Request::ResetPlan { id } => {
             crate::dbg!("reset_plan", "id={:?}", id);
             match reset_plan(&state.db, &id).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::ResetPlanStep { plan_id, step_id, status } => {
-            crate::dbg!("reset_plan_step", "plan={:?} step={:?} → {:?}", plan_id, step_id, status);
+        Request::ResetPlanStep {
+            plan_id,
+            step_id,
+            status,
+        } => {
+            crate::dbg!(
+                "reset_plan_step",
+                "plan={:?} step={:?} → {:?}",
+                plan_id,
+                step_id,
+                status
+            );
             match update_step(&state.db, &plan_id, &step_id, &status, None).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -584,8 +797,8 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::FetchRecentTurns { n } => {
             crate::dbg!("fetch_recent_turns", "n={}", n);
             match fetch_recent(&state.db, n as usize).await {
-                Ok(turns) => Response::ok(serde_json::to_value(turns).unwrap()),
-                Err(e)    => Response::err(e.to_string()),
+                Ok(turns) => Response::json(turns),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
@@ -593,9 +806,11 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("get_core_profile", "");
             match fetch_all_facts(&state.db).await {
                 Ok(facts) => {
-                    // Strip housekeeping keys that are internal timestamps, not identity facts.
-                    let data: Vec<serde_json::Value> = facts.into_iter()
-                        .filter(|f| f.key != "last_session_at")
+                    // Strip housekeeping keys and legacy tool_usage facts.
+                    // Tool usage lives in its own `tool_usage` collection now.
+                    let data: Vec<serde_json::Value> = facts
+                        .into_iter()
+                        .filter(|f| f.key != "last_session_at" && !f.key.starts_with("tool_usage:"))
                         .map(|f| serde_json::json!({ "key": f.key, "value": f.value }))
                         .collect();
                     crate::dbg!("get_core_profile:ok", "facts={}", data.len());
@@ -611,23 +826,43 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::SkipPlanStep { plan_id, step_id } => {
             crate::dbg!("skip_plan_step", "plan={:?} step={:?}", plan_id, step_id);
             match skip_step(&state.db, &plan_id, &step_id).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::PatchPlanStepInput { plan_id, step_id, patch_json } => {
-            crate::dbg!("patch_plan_step_input", "plan={:?} step={:?}", plan_id, step_id);
+        Request::PatchPlanStepInput {
+            plan_id,
+            step_id,
+            patch_json,
+        } => {
+            crate::dbg!(
+                "patch_plan_step_input",
+                "plan={:?} step={:?}",
+                plan_id,
+                step_id
+            );
             match patch_step_input(&state.db, &plan_id, &step_id, &patch_json).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::ObservePersonality { trait_name, observation, confidence } => {
-            crate::dbg!("observe_personality", "trait={:?} confidence={:?}", trait_name, confidence);
-            match personality::insert_observation(&state.db, &trait_name, &observation, &confidence).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+        Request::ObservePersonality {
+            trait_name,
+            observation,
+            confidence,
+        } => {
+            crate::dbg!(
+                "observe_personality",
+                "trait={:?} confidence={:?}",
+                trait_name,
+                confidence
+            );
+            match personality::insert_observation(&state.db, &trait_name, &observation, &confidence)
+                .await
+            {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -636,23 +871,40 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("get_personality_profile", "");
             match personality::get_personality_profile(&state.db).await {
                 Ok(profile) => {
-                    let data: Vec<serde_json::Value> = profile.into_iter().map(|obs| serde_json::json!({
-                        "trait": obs.trait_name,
-                        "observation": obs.observation,
-                        "confidence": obs.confidence,
-                    })).collect();
+                    let data: Vec<serde_json::Value> = profile
+                        .into_iter()
+                        .map(|obs| {
+                            serde_json::json!({
+                                "trait": obs.trait_name,
+                                "observation": obs.observation,
+                                "confidence": obs.confidence,
+                            })
+                        })
+                        .collect();
                     Response::ok(serde_json::json!(data))
                 }
                 Err(e) => Response::err(e.to_string()),
             }
         }
 
-        Request::UpsertContact { name, display_name, phone, email, aliases } => {
+        Request::UpsertContact {
+            name,
+            display_name,
+            phone,
+            email,
+            aliases,
+        } => {
             let key = people::normalise(&name);
             crate::dbg!("upsert_contact", "key={:?}", key);
-            let contact = Contact { name: key, display_name, phone, email, aliases };
+            let contact = Contact {
+                name: key,
+                display_name,
+                phone,
+                email,
+                aliases,
+            };
             match people::upsert_contact(&state.db, &contact).await {
-                Ok(_)  => Response::ok(serde_json::json!({ "ok": true })),
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -667,8 +919,8 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                     "email":        c.email,
                     "aliases":      c.aliases,
                 })),
-                Ok(None)    => Response::ok(serde_json::json!(null)),
-                Err(e)      => Response::err(e.to_string()),
+                Ok(None) => Response::ok(serde_json::json!(null)),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
@@ -676,13 +928,18 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("list_contacts", "");
             match people::list_contacts(&state.db).await {
                 Ok(contacts) => {
-                    let data: Vec<serde_json::Value> = contacts.into_iter().map(|c| serde_json::json!({
-                        "name":         c.name,
-                        "display_name": c.display_name,
-                        "phone":        c.phone,
-                        "email":        c.email,
-                        "aliases":      c.aliases,
-                    })).collect();
+                    let data: Vec<serde_json::Value> = contacts
+                        .into_iter()
+                        .map(|c| {
+                            serde_json::json!({
+                                "name":         c.name,
+                                "display_name": c.display_name,
+                                "phone":        c.phone,
+                                "email":        c.email,
+                                "aliases":      c.aliases,
+                            })
+                        })
+                        .collect();
                     Response::ok(serde_json::json!(data))
                 }
                 Err(e) => Response::err(e.to_string()),
@@ -703,10 +960,316 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    let detail = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else { format!("exit code {:?}", out.status.code()) };
+                    let detail = if !stderr.is_empty() {
+                        stderr
+                    } else if !stdout.is_empty() {
+                        stdout
+                    } else {
+                        format!("exit code {:?}", out.status.code())
+                    };
                     Response::err(format!("shortcut '{}' failed: {}", name, detail))
                 }
                 Err(e) => Response::err(format!("could not launch shortcuts CLI: {e}")),
+            }
+        }
+
+        Request::CalculateExpectedUtility {
+            action_type,
+            action_base_utility,
+        } => {
+            crate::dbg!(
+                "calculate_eu",
+                "action={:?} utility={}",
+                action_type,
+                action_base_utility
+            );
+
+            // Fetch recent turns for affect/SSP analysis
+            let recent_db_turns = match crate::memory::turns::fetch_recent(&state.db, 5).await {
+                Ok(t) => t,
+                Err(e) => return Response::err(format!("failed to fetch turns: {e}")),
+            };
+
+            // Convert to EU ConversationTurns (estimate latency from timestamps)
+            let mut turns: Vec<ConversationTurn> = Vec::new();
+            for (i, turn) in recent_db_turns.iter().enumerate() {
+                let latency_ms = if i > 0 {
+                    // Estimate latency from time gap between turns
+                    match (
+                        chrono::DateTime::parse_from_rfc3339(&turn.created_at),
+                        chrono::DateTime::parse_from_rfc3339(&recent_db_turns[i - 1].created_at),
+                    ) {
+                        (Ok(curr), Ok(prev)) => {
+                            let diff =
+                                (curr.timestamp_millis() - prev.timestamp_millis()).abs() as u64;
+                            diff.min(60000) // cap at 60s
+                        }
+                        _ => 5000,
+                    }
+                } else {
+                    5000 // default for most recent
+                };
+                turns.push(ConversationTurn {
+                    user_msg: turn.user_msg.clone(),
+                    ashley_msg: turn.ashley_msg.clone(),
+                    timestamp: turn.created_at.clone(),
+                    latency_ms,
+                });
+            }
+
+            // Fetch active goals
+            let active_goals = match crate::memory::goals::list_goals(&state.db, "active").await {
+                Ok(goals) => goals.into_iter().map(|g| g.title).collect::<Vec<_>>(),
+                Err(e) => return Response::err(format!("failed to fetch goals: {e}")),
+            };
+
+            // Run EU calculation with persisted gatekeeper/bandit state.
+            let mut calc = ExpectedUtilityCalculator::new(EuConfig::default());
+            let weights_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_perceptron_weights").await {
+                    Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
+                    _ => None,
+                };
+            let bandit_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_bandit_state").await {
+                    Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
+                    _ => None,
+                };
+            calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
+            match calc.calculate(
+                &action_type,
+                action_base_utility,
+                &turns,
+                &active_goals,
+                None,
+            ) {
+                Ok(result) => {
+                    crate::dbg!(
+                        "calculate_eu:ok",
+                        "score={:.3} approved={}",
+                        result.eu_score,
+                        result.approved
+                    );
+                    Response::json(result)
+                }
+                Err(e) => Response::err(format!("EU calculation failed: {e}")),
+            }
+        }
+
+        Request::RecordFeedback {
+            action_type,
+            user_response,
+            response_latency_ms,
+            interruption_cost,
+        } => {
+            crate::dbg!(
+                "record_feedback",
+                "action={:?} latency={}ms cost={:.3}",
+                action_type,
+                response_latency_ms,
+                interruption_cost
+            );
+
+            // --- Presence-aware feedback filtering ---
+            // If the user is away (screen locked, no input for 2+ min), an "Ignored"
+            // response is NOT a true negative signal — Ashley should NOT learn from it.
+            // This prevents the bandit from incorrectly biasing against states that
+            // happened while the user was at lunch or in a meeting.
+            let presence = crate::presence::Presence::detect();
+            let feedback = crate::eu::bandit::BanditLearner::classify_response(
+                &user_response,
+                response_latency_ms,
+            );
+            let skipped =
+                !presence.is_present && feedback == crate::eu::bandit::UserFeedback::Ignored;
+
+            if skipped {
+                crate::dbg!(
+                    "record_feedback:skipped",
+                    "user_away idle={:.0}s locked={}",
+                    presence.seconds_since_input,
+                    presence.screen_locked
+                );
+                return Response::ok(serde_json::json!({
+                    "reward": 0.0,
+                    "summary": "User away — feedback skipped to avoid false-negative learning.",
+                    "weights_updated": 0,
+                    "skipped": true,
+                    "presence": presence,
+                }));
+            }
+
+            // Fetch recent turns for feature extraction
+            let recent_db_turns = match crate::memory::turns::fetch_recent(&state.db, 3).await {
+                Ok(t) => t,
+                Err(e) => return Response::err(format!("failed to fetch turns: {e}")),
+            };
+
+            let turns: Vec<ConversationTurn> = recent_db_turns
+                .iter()
+                .enumerate()
+                .map(|(i, turn)| {
+                    let latency_ms = if i > 0 {
+                        match (
+                            chrono::DateTime::parse_from_rfc3339(&turn.created_at),
+                            chrono::DateTime::parse_from_rfc3339(
+                                &recent_db_turns[i - 1].created_at,
+                            ),
+                        ) {
+                            (Ok(curr), Ok(prev)) => {
+                                (curr.timestamp_millis() - prev.timestamp_millis()).abs() as u64
+                            }
+                            _ => 5000,
+                        }
+                    } else {
+                        5000
+                    };
+                    ConversationTurn {
+                        user_msg: turn.user_msg.clone(),
+                        ashley_msg: turn.ashley_msg.clone(),
+                        timestamp: turn.created_at.clone(),
+                        latency_ms,
+                    }
+                })
+                .collect();
+
+            // Build calculator with persisted weights.
+            let weights_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_perceptron_weights").await {
+                    Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
+                    _ => None,
+                };
+            let bandit_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_bandit_state").await {
+                    Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
+                    _ => None,
+                };
+            let mut calc = ExpectedUtilityCalculator::new(EuConfig::default());
+            calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
+            let (reward, summary) =
+                calc.process_feedback(&action_type, &user_response, response_latency_ms, &turns);
+
+            // Persist updated weights back to Aurora
+            let (weights_json, bandit_json) = calc.save_to_facts();
+            let _ = crate::memory::facts::upsert_fact_str(
+                &state.db,
+                "eu_perceptron_weights",
+                &serde_json::to_string(&weights_json).unwrap_or_default(),
+            )
+            .await;
+            let _ = crate::memory::facts::upsert_fact_str(
+                &state.db,
+                "eu_bandit_state",
+                &serde_json::to_string(&bandit_json).unwrap_or_default(),
+            )
+            .await;
+
+            crate::dbg!("record_feedback:ok", "reward={:.2} {}", reward, summary);
+            Response::ok(serde_json::json!({
+                "reward": reward,
+                "summary": summary,
+                "weights_updated": calc.config.bandit.update_count,
+                "skipped": false,
+                "presence": presence,
+            }))
+        }
+
+        Request::ProposeTool {
+            name,
+            description,
+            input_schema,
+            implementation_plan,
+        } => {
+            crate::dbg!("propose_tool", "name={}", name);
+            match crate::memory::proposed_tools::propose_tool(
+                &state.db,
+                &name,
+                &description,
+                &input_schema,
+                &implementation_plan,
+                None,
+            )
+            .await
+            {
+                Ok(_) => {
+                    Response::ok(serde_json::json!({ "status": "proposed", "mode": "dry_run" }))
+                }
+                Err(e) => Response::err(format!("failed to propose tool: {e}")),
+            }
+        }
+
+        Request::ListProposedTools { status } => {
+            crate::dbg!("list_proposed_tools", "status={:?}", status);
+            match crate::memory::proposed_tools::list_proposed_tools(&state.db, status.as_deref())
+                .await
+            {
+                Ok(tools) => Response::json(tools),
+                Err(e) => Response::err(format!("failed to list tools: {e}")),
+            }
+        }
+
+        Request::ApproveTool { name } => {
+            crate::dbg!("approve_tool", "name={}", name);
+            match crate::memory::proposed_tools::approve_tool(&state.db, &name).await {
+                Ok(true) => {
+                    Response::ok(serde_json::json!({ "status": "approved", "mode": "live" }))
+                }
+                Ok(false) => {
+                    Response::err(format!("tool '{}' not found or already approved", name))
+                }
+                Err(e) => Response::err(format!("failed to approve tool: {e}")),
+            }
+        }
+
+        Request::RejectTool { name } => {
+            crate::dbg!("reject_tool", "name={}", name);
+            match crate::memory::proposed_tools::reject_tool(&state.db, &name).await {
+                Ok(true) => {
+                    Response::ok(serde_json::json!({ "status": "rejected", "mode": "hidden" }))
+                }
+                Ok(false) => Response::err(format!("tool '{}' not found", name)),
+                Err(e) => Response::err(format!("failed to reject tool: {e}")),
+            }
+        }
+
+        Request::GetUserPresence => {
+            let p = crate::presence::Presence::detect();
+            crate::dbg!(
+                "get_user_presence",
+                "present={} idle={:.1}s locked={}",
+                p.is_present,
+                p.seconds_since_input,
+                p.screen_locked
+            );
+            Response::json(p)
+        }
+
+        Request::RecordToolUsage {
+            tool,
+            intent,
+            success,
+        } => {
+            crate::dbg!("record_tool_usage", "tool={} success={}", tool, success);
+            match record_tool_usage(&state.db, &tool, &intent, success).await {
+                Ok(usage) => Response::json(usage),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetToolUsage { tool } => {
+            crate::dbg!("get_tool_usage", "tool={}", tool);
+            match get_tool_usage(&state.db, &tool).await {
+                Ok(Some(usage)) => Response::json(usage),
+                Ok(None) => Response::ok(serde_json::json!(null)),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::ListToolUsage => {
+            crate::dbg!("list_tool_usage", "");
+            match list_tool_usage(&state.db).await {
+                Ok(usages) => Response::json(usages),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 
@@ -715,7 +1278,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             match state.db.execute(aql).await {
                 Ok(result) => {
                     crate::dbg!("query:ok", "{:?}", result);
-                    Response::ok(serde_json::to_value(format!("{:?}", result)).unwrap())
+                    Response::json(format!("{:?}", result))
                 }
                 Err(e) => {
                     crate::dbg!("query:err", "{e}");
@@ -726,49 +1289,49 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
     }
 }
 
+fn home_dir_string() -> Result<String, String> {
+    dirs::home_dir()
+        .map(|home| home.to_string_lossy().into_owned())
+        .ok_or_else(|| "home directory is unavailable".to_string())
+}
+
+fn expand_home_path(path: &str) -> Result<String, String> {
+    if path == "~" {
+        return home_dir_string();
+    }
+
+    if let Some(rest) = path.strip_prefix("~/") {
+        return home_dir_string().map(|home| format!("{home}/{rest}"));
+    }
+
+    Ok(path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_home_path;
+
+    #[test]
+    fn test_expand_home_path_leaves_absolute_path_unchanged() {
+        assert_eq!(
+            expand_home_path("/tmp/photos").unwrap(),
+            "/tmp/photos".to_string()
+        );
+    }
+}
+
 /// Calls the vision LLM with a base64-encoded screenshot and returns a description.
 async fn describe_screen(
-    png:      &[u8],
-    api_key:  &str,
-    model:    &str,
-    base_url: &str,
+    provider: &impl LlmProvider,
+    jpeg: &[u8],
+    model: &str,
 ) -> anyhow::Result<String> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    let b64 = STANDARD.encode(png);
-    let client = reqwest::Client::new();
-    let url    = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-
-    let body = serde_json::json!({
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:image/jpeg;base64,{b64}") }
-                },
-                {
-                    "type": "text",
-                    "text": "Analyze this screenshot in high detail. Identify every open window and its contents. If a terminal is visible, read the current command, any output, and the working directory if shown. If code is visible, identify the language and what the code appears to be doing. Describe the active application and the specific task the user is currently performing. Be precise and technical."
-                }
-            ]
-        }],
-        "max_tokens": 300
-    });
-
-    let resp = client
-        .post(&url)
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?
-        .json::<serde_json::Value>()
-        .await?;
-
-    let description = resp["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("[no description]")
-        .to_string();
-
-    Ok(description)
+    provider
+        .describe_image(
+            model,
+            jpeg,
+            "Analyze this screenshot in high detail. Identify every open window and its contents. If a terminal is visible, read the current command, any output, and the working directory if shown. If code is visible, identify the language and what the code appears to be doing. Describe the active application and the specific task the user is currently performing. Be precise and technical.",
+            300,
+        )
+        .await
 }

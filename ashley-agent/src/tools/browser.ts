@@ -8,6 +8,11 @@
 // to instance.
 //
 // We do NOT use MCP here: PinchTab's MCP transport is stdio-only, not HTTP.
+//
+// Security layers:
+//   1. DOM Scrubber — PII redaction before snapshot reaches LLM context
+//   2. Password Gate — hard block on typing into <input type="password">
+//   3. yield_to_human — explicit surrender for CAPTCHAs and sensitive fields
 
 import { MODEL_JUDGE } from "../constants";
 import { callProviderWithModel } from "../provider";
@@ -28,9 +33,49 @@ export interface BrowserTaskResult {
 	success: boolean;
 }
 
+// ── DOM Scrubber (PII Redaction) ─────────────────────────────────────────────
+
+/** Regex patterns for common PII. Add more as needed. */
+const SCRUB_PATTERNS: Array<{ pattern: RegExp; token: string }> = [
+	// SSN: 123-45-6789 or 123 45 6789
+	{ pattern: /\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g, token: "[REDACTED_SSN]" },
+	// Credit card: 16 digits with optional separators
+	{ pattern: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g, token: "[REDACTED_CC]" },
+	// Email addresses
+	{ pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, token: "[REDACTED_EMAIL]" },
+	// Phone numbers: (555) 123-4567, 555-123-4567, 555.123.4567
+	{ pattern: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, token: "[REDACTED_PHONE]" },
+	// Currency amounts: $1,234.56
+	{ pattern: /\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?\b/g, token: "[REDACTED_CURRENCY]" },
+];
+
+/** Recursively scrub all string values in an object/array. */
+function scrubDom(obj: unknown): unknown {
+	if (typeof obj === "string") {
+		return SCRUB_PATTERNS.reduce(
+			(text, { pattern, token }) => text.replace(pattern, token),
+			obj,
+		);
+	}
+	if (Array.isArray(obj)) {
+		return obj.map(scrubDom);
+	}
+	if (obj !== null && typeof obj === "object") {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(obj)) {
+			out[k] = scrubDom(v);
+		}
+		return out;
+	}
+	return obj;
+}
+
 // ── PinchTab instance REST client ─────────────────────────────────────────────
 
 class PinchTabInstance {
+	/** Cached last snapshot for password-field gating. */
+	private lastSnapshot: unknown = null;
+
 	constructor(
 		private baseUrl: string,
 		private headers: Record<string, string>,
@@ -51,7 +96,10 @@ class PinchTabInstance {
 	}
 
 	async snapshot(): Promise<unknown> {
-		return this.get("/snapshot");
+		const raw = await this.get("/snapshot");
+		const scrubbed = scrubDom(raw);
+		this.lastSnapshot = scrubbed;
+		return scrubbed;
 	}
 
 	async navigate(url: string): Promise<unknown> {
@@ -74,6 +122,28 @@ class PinchTabInstance {
 	async forward(): Promise<unknown> { return this.get("/forward"); }
 	async console(): Promise<unknown> { return this.get("/console"); }
 	async network(): Promise<unknown> { return this.get("/network"); }
+
+	/** Check whether the given ref in the last snapshot is a password field. */
+	isPasswordField(ref: string): boolean {
+		return findElementType(this.lastSnapshot, ref) === "password";
+	}
+}
+
+/** Walk a PinchTab snapshot to find the input type for a given ref. */
+function findElementType(snapshot: unknown, ref: string): string | null {
+	if (typeof snapshot !== "object" || snapshot === null) return null;
+	// Typical PinchTab snapshot shape: { elements: [{ ref, type, ... }] }
+	if ("elements" in snapshot && Array.isArray((snapshot as any).elements)) {
+		for (const el of (snapshot as any).elements) {
+			if (el?.ref === ref) {
+				return el?.type ?? el?.inputType ?? el?.attributes?.type ?? null;
+			}
+			// Recurse into children if present
+			const childResult = findElementType(el, ref);
+			if (childResult) return childResult;
+		}
+	}
+	return null;
 }
 
 // ── Instance management ───────────────────────────────────────────────────────
@@ -214,6 +284,30 @@ const BROWSER_TOOLS = [
 		input_schema: { type: "object", properties: {}, required: [] },
 	},
 	{
+		name: "yield_to_human",
+		description:
+			"Surrender control to the human operator. Use this when you encounter: " +
+			"(1) a password field (<input type='password'>), " +
+			"(2) a CAPTCHA or human-verification challenge, " +
+			"(3) a sensitive financial form, or " +
+			"(4) any situation where typing could cause irreversible harm. " +
+			"The browser window stays open. The user will complete the step and say 'done' to resume.",
+		input_schema: {
+			type: "object",
+			properties: {
+				reason: {
+					type: "string",
+					description: "Why you are yielding, e.g. 'Password field detected on login page.'",
+				},
+				selector: {
+					type: "string",
+					description: "CSS selector or ref of the sensitive element, if known.",
+				},
+			},
+			required: ["reason"],
+		},
+	},
+	{
 		name: "request_user_input",
 		description:
 			"Pause the browser task and ask the user for input or clarification. Use whenever you " +
@@ -248,7 +342,18 @@ async function dispatchBrowserTool(
 		case "navigate":       result = await instance.navigate(input.url); break;
 		case "find":           result = await instance.find(input.query); break;
 		case "click":          result = await instance.action(input.ref, "click"); break;
-		case "type":           result = await instance.action(input.ref, "type", { text: input.text }); break;
+		case "type": {
+			// HARD GATE: never type into a password field. If the LLM attempts it,
+			// override with yield_to_human so the user types it themselves.
+			if (instance.isPasswordField(input.ref as string)) {
+				throw new UserInputRequired(
+					`Security policy prevents typing into password fields. ` +
+					`Please type your password in the active Chrome window and say "done" when finished.`
+				);
+			}
+			result = await instance.action(input.ref, "type", { text: input.text });
+			break;
+		}
 		case "hover":          result = await instance.action(input.ref, "hover"); break;
 		case "scroll":         result = await instance.action(input.ref, "scroll", { direction: input.direction }); break;
 		case "tab":            result = await instance.tab(input.action, input.tabId); break;
@@ -256,7 +361,10 @@ async function dispatchBrowserTool(
 		case "forward":        result = await instance.forward(); break;
 		case "console_logs":   result = await instance.console(); break;
 		case "network_requests":   result = await instance.network(); break;
-		case "request_user_input": throw new UserInputRequired(input.question as string);
+		case "yield_to_human":
+		case "request_user_input": throw new UserInputRequired(
+			(input.question ?? input.reason) as string
+		);
 		default:                   result = { error: `Unknown browser tool: ${name}` };
 	}
 
@@ -295,6 +403,16 @@ export async function callBrowserTask(
 		`Always call snapshot first to see the current page state before acting.\n` +
 		`Use element refs from snapshot (e.g. "e5") when clicking or typing — never guess refs.\n` +
 		`If you need to find an element, use the find tool.\n` +
+		`\n` +
+		`SECURITY RULES (hard-coded — you cannot override these):\n` +
+		`1. NEVER type text into a password field (<input type="password">). ` +
+		`   If you see one, call yield_to_human immediately.\n` +
+		`2. NEVER type credit card numbers, SSNs, or other sensitive data.\n` +
+		`3. If you encounter a CAPTCHA, reCAPTCHA, or "I'm not a robot" checkbox, ` +
+		`   call yield_to_human immediately.\n` +
+		`4. The DOM you see has been scrubbed — PII like emails and phone numbers ` +
+		`   appear as [REDACTED_*] tokens. This is normal.\n` +
+		`\n` +
 		`Instance ID: ${inst.id}`;
 
 	const messages: any[] = [{ role: "user", content: resolvedTask }];

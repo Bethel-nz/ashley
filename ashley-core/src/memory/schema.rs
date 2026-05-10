@@ -3,7 +3,8 @@ use anyhow::Result;
 use aurora_db::Aurora;
 
 pub async fn init_schema(db: &Aurora) -> Result<()> {
-    db.execute(r#"
+    db.execute(
+        r#"
         schema {
             define collection conversation_turns if not exists {
                 session_id: String! @indexed
@@ -83,8 +84,16 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 aliases_json: String!
                 updated_at:   String! @indexed
             }
+
+            define collection tool_usage if not exists {
+                tool:       String! @unique @indexed
+                value_json: String!
+            }
         }
-    "#.to_string()).await?;
+    "#
+        .to_string(),
+    )
+    .await?;
 
     Ok(())
 }
@@ -116,7 +125,8 @@ mod tests {
                     created_at: "2026-04-05T00:00:00Z"
                 }) { id }
             }
-        "#.to_string();
+        "#
+        .to_string();
 
         let result = db.execute(insert_aql).await.unwrap();
         if let aurora_db::parser::executor::ExecutionResult::Mutation(m) = result {
@@ -131,7 +141,8 @@ mod tests {
                     user_msg
                 }
             }
-        "#.to_string();
+        "#
+        .to_string();
 
         let result = db.execute(query_aql).await.unwrap();
         if let aurora_db::parser::executor::ExecutionResult::Query(q) = result {

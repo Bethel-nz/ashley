@@ -4,6 +4,7 @@ use crate::memory::{
     memvid::MemvidStore,
     turns::{fetch_unsummarized, mark_summarized},
 };
+use crate::provider::LlmProvider;
 use anyhow::Result;
 use aurora_db::Aurora;
 use serde::Deserialize;
@@ -51,9 +52,8 @@ Conversation:
 pub async fn run_once(
     db: &Aurora,
     memvid: &mut MemvidStore,
-    api_key: &str,
+    provider: &impl LlmProvider,
     model: &str,
-    base_url: &str,
 ) -> Result<()> {
     let raw_turns = fetch_unsummarized(db).await?;
     if raw_turns.is_empty() {
@@ -70,30 +70,8 @@ pub async fn run_once(
 
     let prompt = build_prompt(&turns);
 
-    // Call OpenAI-compatible API
-    let client = reqwest::Client::new();
-    let body = serde_json::json!({
-        "model": model,
-        "messages": [{ "role": "user", "content": prompt }],
-        "response_format": { "type": "json_object" }
-    });
-
-    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-
-    let resp = client
-        .post(url)
-        .bearer_auth(api_key)
-        .json(&body)
-        .send()
-        .await?
-        .json::<serde_json::Value>()
-        .await?;
-
-    let content = resp["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Groq response missing content: {:?}", resp))?;
-
-    let summary_resp: SummaryResponse = serde_json::from_str(content)?;
+    let content = provider.chat_json(model, &prompt).await?;
+    let summary_resp: SummaryResponse = serde_json::from_str(&content)?;
 
     // Write episodic frame to Memvid
     let timestamp = chrono::Utc::now().to_rfc3339();
@@ -138,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_groq_response() {
+    fn test_parse_provider_response() {
         let json = r#"{"summary": "Discussed Project Alpha due April.", "facts": [{"key": "deadline", "value": "end of April"}]}"#;
         let parsed: SummaryResponse = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.summary, "Discussed Project Alpha due April.");

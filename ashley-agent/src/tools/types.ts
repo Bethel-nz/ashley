@@ -11,15 +11,32 @@ type ApproveFn = (
 	input: Record<string, unknown>,
 ) => Promise<boolean>;
 
+export type ToolMode = "live" | "dry_run";
+
 export interface ToolDefinition {
 	name: string;
 	description: string;
 	input_schema: JsonSchema;
 	requiresApproval: boolean;
+	/// "live" = executes normally; "dry_run" = simulates, never mutates state or calls external APIs.
+	mode: ToolMode;
+	/// If true, this tool was proposed by Ashley and is awaiting human approval.
+	isProposed: boolean;
 	// approve is forwarded from the dispatch call; most tools ignore it,
 	// but plan_and_run passes it into PlanExecutor so inner steps are also gated.
 	execute: (
 		input: Record<string, unknown>,
 		approve: ApproveFn,
 	) => Promise<unknown>;
+}
+
+export interface ProposedToolSpec {
+	name: string;
+	description: string;
+	input_schema: JsonSchema;
+	implementation_plan: string;
+	status: "dry_run" | "live" | "rejected";
+	proposed_at: string;
+	approved_at?: string;
+	proposal_reasoning?: string;
 }

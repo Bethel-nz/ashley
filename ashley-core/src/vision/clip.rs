@@ -1,6 +1,6 @@
 // ashley-core/src/vision/clip.rs
 use anyhow::Result;
-use memvid_core::clip::{ClipConfig, ClipModel, get_model_info};
+use memvid_core::clip::{get_model_info, ClipConfig, ClipModel};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -13,7 +13,11 @@ fn models_dir() -> PathBuf {
     std::env::var("MEMVID_MODELS_DIR")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".memvid/models")))
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".memvid/models"))
+        })
         .unwrap_or_else(|| PathBuf::from(".memvid/models"))
 }
 
@@ -21,21 +25,29 @@ fn models_dir() -> PathBuf {
 async fn download_file(url: &str, dest: &PathBuf) -> Result<()> {
     use tokio::io::AsyncWriteExt;
 
-    eprintln!("[vision:clip] Downloading {} ...", dest.file_name().unwrap_or_default().to_string_lossy());
+    eprintln!(
+        "[vision:clip] Downloading {} ...",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    );
 
     let resp = reqwest::get(url).await?.error_for_status()?;
     let mut file = tokio::fs::File::create(dest).await?;
     let bytes = resp.bytes().await?;
     file.write_all(&bytes).await?;
     file.flush().await?;
-    eprintln!("[vision:clip] Downloaded {} ({:.1} MB)", dest.file_name().unwrap_or_default().to_string_lossy(), bytes.len() as f64 / 1_048_576.0);
+    eprintln!(
+        "[vision:clip] Downloaded {} ({:.1} MB)",
+        dest.file_name().unwrap_or_default().to_string_lossy(),
+        bytes.len() as f64 / 1_048_576.0
+    );
     Ok(())
 }
 
 /// Ensure the three model files required by memvid-core exist.
 /// Downloads any that are missing. Idempotent — safe to call on every startup.
 pub async fn ensure_clip_models() -> Result<()> {
-    let model_name = std::env::var("MEMVID_CLIP_MODEL").unwrap_or_else(|_| "mobileclip-s2".to_string());
+    let model_name =
+        std::env::var("MEMVID_CLIP_MODEL").unwrap_or_else(|_| "mobileclip-s2".to_string());
     let info = get_model_info(&model_name);
     let dir = models_dir();
 
@@ -43,16 +55,16 @@ pub async fn ensure_clip_models() -> Result<()> {
 
     let files: &[(&str, &str)] = &[
         (&format!("{}_vision.onnx", info.name), info.vision_url),
-        (&format!("{}_text.onnx",   info.name), info.text_url),
+        (&format!("{}_text.onnx", info.name), info.text_url),
         (&format!("{}_tokenizer.json", info.name), info.tokenizer_url),
     ];
 
     for (filename, url) in files {
         let path = dir.join(filename);
         if !path.exists() {
-            download_file(url, &path).await.map_err(|e| {
-                anyhow::anyhow!("CLIP model download failed for {filename}: {e}")
-            })?;
+            download_file(url, &path)
+                .await
+                .map_err(|e| anyhow::anyhow!("CLIP model download failed for {filename}: {e}"))?;
         }
     }
 
@@ -69,7 +81,8 @@ fn get_model() -> Result<&'static ClipModel> {
         .map_err(|e| anyhow::anyhow!("CLIP load failed: {e}"))?;
 
     let _ = CLIP.set(model);
-    CLIP.get().ok_or_else(|| anyhow::anyhow!("CLIP OnceLock race"))
+    CLIP.get()
+        .ok_or_else(|| anyhow::anyhow!("CLIP OnceLock race"))
 }
 
 /// Eagerly load the CLIP model into the `OnceLock` at startup.
@@ -77,7 +90,7 @@ fn get_model() -> Result<&'static ClipModel> {
 /// so it doesn't stall the async runtime.
 pub async fn preload() {
     tokio::task::spawn_blocking(|| match get_model() {
-        Ok(_)  => eprintln!("[vision:clip] CLIP model ready"),
+        Ok(_) => eprintln!("[vision:clip] CLIP model ready"),
         Err(e) => eprintln!("[vision:clip] preload failed (non-fatal): {e}"),
     })
     .await
@@ -100,11 +113,10 @@ mod tests {
 
     // Valid 1x1 white PNG
     const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
-        0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0x1D, 0x63, 0xF8, 0xFF, 0xFF, 0x3F,
-        0x00, 0x05, 0xFE, 0x02, 0xFE, 0xDC, 0x44, 0x74, 0x8E, 0x00, 0x00, 0x00,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0x1D, 0x63, 0xF8,
+        0xFF, 0xFF, 0x3F, 0x00, 0x05, 0xFE, 0x02, 0xFE, 0xDC, 0x44, 0x74, 0x8E, 0x00, 0x00, 0x00,
         0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
@@ -113,7 +125,11 @@ mod tests {
         match encode_image(TINY_PNG) {
             Ok(embedding) => {
                 assert!(!embedding.is_empty(), "embedding should not be empty");
-                assert!(embedding.len() >= 64, "embedding too short: {}", embedding.len());
+                assert!(
+                    embedding.len() >= 64,
+                    "embedding too short: {}",
+                    embedding.len()
+                );
             }
             Err(e) => eprintln!("[skip] CLIP encode: {e}"),
         }

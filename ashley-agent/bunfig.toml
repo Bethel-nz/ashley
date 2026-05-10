@@ -1,3 +1,10 @@
+# OpenTUI ships its Babel-based JSX transform via this preload module. It MUST
+# run before any .tsx file is loaded — without it, Bun falls back to React
+# JSX, OpenTUI's Solid reconciler rejects every node as invalid, and the
+# screen stays blank with vnode.ts:143 warnings in the console overlay.
+# Matched against the canonical setup from `bunx create-tui -t solid`.
+preload = ["./scripts/preload-debug.ts"]
+
 [test]
 # Exclude live integration tests (require Ollama running).
 # Run them explicitly: bun test ./src/tests/*.integration.test.ts

@@ -8,12 +8,12 @@
 
 **Tech Stack:** Rust (`memvid_core`, `chrono`, `serde_json`), TypeScript (`openai@6.33.0` Responses API, `bun:test`), existing `AshleyBridge`, `MemvidStore`, `AgentLoop`.
 
----
+
 
 ## File Map
 
 | File | Action | Responsibility |
-|---|---|---|
+||||
 | `ashley-core/src/memory/memvid.rs` | **Modify** | (T0) `as_of_ts` in `search_by_date_range`; (T1) URI tags on all store methods; (T2) `timeline_range` method; (T3) `scope` param in `do_search` + `search_scoped` method |
 | `ashley-core/src/ipc/protocol.rs` | **Modify** | (T2) `BrowseHistory` variant; (T3) `RecallScoped` variant |
 | `ashley-core/src/ipc/handler.rs` | **Modify** | (T2) `BrowseHistory` handler; (T3) `RecallScoped` handler |
@@ -21,7 +21,7 @@
 | `ashley-agent/src/tools/builtin.ts` | **Modify** | (T2) `browse_history` tool; (T3) `search_memory_scoped` tool; (T4) `browser_task` tool |
 | `ashley-agent/src/tests/browser.test.ts` | **Create** | (T4) Unit tests for `callBrowserTask` |
 
----
+
 
 ## Task 0: `as_of_ts` upper-bound in `search_by_date_range`
 
@@ -155,7 +155,7 @@ git add ashley-core/src/memory/memvid.rs
 git commit -m "perf(memvid): use as_of_ts storage-level upper bound in search_by_date_range"
 ```
 
----
+
 
 ## Task 1: URI tagging on stored frames
 
@@ -165,7 +165,7 @@ git commit -m "perf(memvid): use as_of_ts storage-level upper bound in search_by
 Currently frames have no `uri` set (except `ingest_document` which uses the raw file path). URIs are the prerequisite for scope filtering in Task 3. After this task, every frame has a URI following this scheme:
 
 | Method | URI |
-|---|---|
+|||
 | `put_raw_turn` | `mv2://conversations/{session_id}` |
 | `put_frame` (summary) | `mv2://summaries/{session_id}` |
 | `ingest_document` | `mv2://documents/{file_name}` |
@@ -325,7 +325,7 @@ git add ashley-core/src/memory/memvid.rs
 git commit -m "feat(memvid): set mv2:// URIs on all stored frames for scope filtering"
 ```
 
----
+
 
 ## Task 2: `BrowseHistory` IPC op + `browse_history` tool
 
@@ -565,7 +565,7 @@ git add ashley-core/src/memory/memvid.rs ashley-core/src/ipc/protocol.rs ashley-
 git commit -m "feat(core): BrowseHistory IPC op and browse_history tool for chronological memory scan"
 ```
 
----
+
 
 ## Task 3: Scope-filtered recall
 
@@ -895,7 +895,7 @@ git add ashley-core/src/memory/memvid.rs ashley-core/src/ipc/protocol.rs ashley-
 git commit -m "feat(core): scope-filtered recall via URI prefix — search_scoped + RecallScoped IPC + search_memory_scoped tool"
 ```
 
----
+
 
 ## Task 4: Browser Use tool
 
@@ -1129,7 +1129,7 @@ git add ashley-agent/src/tools/browser.ts ashley-agent/src/tests/browser.test.ts
 git commit -m "feat(tools): Browser Use tool via Groq Responses API + MCP — autonomous web browsing"
 ```
 
----
+
 
 ## Self-Review
 

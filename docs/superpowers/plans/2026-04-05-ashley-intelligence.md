@@ -10,7 +10,7 @@
 
 **Tech Stack:** Rust (aurora-db 0.5.9 AQL with `deleteFrom`/`lte` operators, tokio), TypeScript/Bun, AppleScript (macOS), Promise.all for concurrent tool dispatch.
 
----
+
 
 ## File Map
 
@@ -33,7 +33,7 @@
 - `ashley-agent/src/prompt.ts` — render procedures in memory block
 - `ashley-agent/src/index.ts` — pass `callLLM` to `registerBuiltins`
 
----
+
 
 ## Task 1: Close the Goals Loop
 
@@ -144,7 +144,7 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/tests/registry.test.t
 git commit -m "feat(tools): add list_commitments + mark_commitment_done — close goals loop"
 ```
 
----
+
 
 ## Task 2: forget_fact and get_active_app
 
@@ -367,7 +367,7 @@ git add ashley-core/src/memory/facts.rs ashley-core/src/vision/window.rs \
 git commit -m "feat(tools): forget_fact (deleteFrom AQL) + get_active_app (AppleScript)"
 ```
 
----
+
 
 ## Task 3: evaluate_own_response — Self-Critique Tool
 
@@ -496,7 +496,7 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/index.ts \
 git commit -m "feat(tools): evaluate_own_response — self-critique via LLM before sending"
 ```
 
----
+
 
 ## Task 4: Parallel Tool Execution
 
@@ -678,7 +678,7 @@ git add ashley-agent/src/loop.ts ashley-agent/src/provider.ts \
 git commit -m "feat(loop): concurrent tool dispatch with Promise.all + serialized approvals"
 ```
 
----
+
 
 ## Task 5: Procedural Memory — Data Layer
 
@@ -896,7 +896,7 @@ git add ashley-core/src/memory/procedures.rs ashley-core/src/memory/schema.rs \
 git commit -m "feat(memory): procedural memory — upsert/list learned behavior patterns"
 ```
 
----
+
 
 ## Task 6: Procedural Memory — Agent Layer
 
@@ -1047,7 +1047,7 @@ git add ashley-core/src/memory/recall.rs ashley-agent/src/prompt.ts \
 git commit -m "feat(memory): procedural memory in recall + learn_procedure tool + prompt rendering"
 ```
 
----
+
 
 ## Task 7: Reminders — Data Layer
 
@@ -1359,7 +1359,7 @@ git add ashley-core/src/memory/reminders.rs ashley-core/src/memory/schema.rs \
 git commit -m "feat(memory): time-anchored reminders — create/list_due/mark_sent + hooks integration"
 ```
 
----
+
 
 ## Task 8: Reminders — Agent Tool
 
@@ -1447,14 +1447,14 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/tests/registry.test.t
 git commit -m "feat(tools): create_reminder — time-anchored desktop notifications"
 ```
 
----
+
 
 ## Self-Review
 
 **Spec coverage check:**
 
 | Requirement | Task |
-|---|---|
+|||
 | Procedural memory | Tasks 5 + 6 |
 | Parallel tool execution | Task 4 |
 | `create_reminder` / `schedule_task` | Tasks 7 + 8 |

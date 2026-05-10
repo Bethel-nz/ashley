@@ -6,4 +6,9 @@ node_modules/
 *.wal
 *.mv2
 .env
+.env.*
+!.env.example
+ashley-agent/.env
+ashley-agent/.env.*
+!ashley-agent/.env.example
 /ashley-agent/bun.lock

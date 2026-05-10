@@ -7,11 +7,9 @@
 // Judgment happens after dynamic DB retrieval, not against a static context snapshot.
 
 import type { AshleyBridge } from "./bridge";
-import { MODEL_JUDGE } from "./constants";
 import { resolveRelativeDate } from "./date-resolver";
 import { getGuardrails } from "./guardrails";
 import type { LLMResponse } from "./llm";
-import { callProviderWithModel } from "./provider";
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
@@ -41,6 +39,31 @@ export interface FactCheckReport {
 // ── Internal constants ────────────────────────────────────────────────────────
 
 type LLMFn = (sys: string, msgs: any[], tools: any[]) => Promise<LLMResponse>;
+
+/**
+ * Progress reporter for the reflective fact-check pass. The default
+ * implementation writes a transient "thinking..." line to stdout — fine for
+ * CLI use, but corrupts a TUI's alt-screen. TUI callers should pass a no-op
+ * (the higher-level `state.mode === "thinking"` already covers the user-visible
+ * affordance for the whole turn).
+ */
+export interface ReflectiveProgress {
+	onStart(): void;
+	onEnd(): void;
+}
+
+const STDOUT_PROGRESS: ReflectiveProgress = {
+	onStart() {
+		// Show thinking indicator on its own line so clearing it doesn't erase
+		// any response text that may be on the current line.
+		process.stdout.write("\n\x1b[2m  thinking...\x1b[0m");
+	},
+	onEnd() {
+		// Erase the "thinking..." line (\r = col 0, \x1b[K = clear to end),
+		// then step back up one line so the caller's trailing \n lands correctly.
+		process.stdout.write("\r\x1b[K\x1b[1A");
+	},
+};
 
 const MAX_TOOL_ROUNDS = 6;
 
@@ -127,9 +150,8 @@ export class ReflectiveModule {
 
 	constructor(
 		private bridge: AshleyBridge,
-		// _callLLM kept for interface compatibility with AgentLoop constructor —
-		// the reflective module always uses callProviderWithModel with the judge model.
-		private _callLLM: LLMFn,
+		private callLLM: LLMFn,
+		private progress: ReflectiveProgress = STDOUT_PROGRESS,
 	) {}
 
 	/** Reset the divergence counter at the start of each new user turn. */
@@ -151,11 +173,7 @@ export class ReflectiveModule {
 
 		this.passCount++;
 
-		const reflectiveModel = process.env.ASHLEY_REFLECTIVE_MODEL ?? MODEL_JUDGE;
-
-		// Show thinking indicator on its own line so clearing it doesn't erase
-		// any response text that may be on the current line.
-		process.stdout.write("\n\x1b[2m  thinking...\x1b[0m");
+		this.progress.onStart();
 
 		try {
 			const messages: any[] = [
@@ -165,12 +183,7 @@ export class ReflectiveModule {
 			for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
 				let resp: LLMResponse;
 				try {
-					resp = await callProviderWithModel(
-						reflectiveModel,
-						REFLECTIVE_SYSTEM,
-						messages,
-						REFLECTIVE_TOOLS,
-					);
+					resp = await this.callLLM(REFLECTIVE_SYSTEM, messages, REFLECTIVE_TOOLS);
 				} catch {
 					// Judge model call failed — don't block the response
 					return { claims: [], skipped: true };
@@ -202,9 +215,7 @@ export class ReflectiveModule {
 			// Exceeded MAX_TOOL_ROUNDS without a terminal response
 			return { claims: [], skipped: true };
 		} finally {
-			// Erase the "thinking..." line (\r = col 0, \x1b[K = clear to end),
-			// then step back up one line so the caller's trailing \n lands correctly.
-			process.stdout.write("\r\x1b[K\x1b[1A");
+			this.progress.onEnd();
 		}
 	}
 

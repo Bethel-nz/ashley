@@ -1,14 +1,14 @@
 // ashley-core/src/ipc/mod.rs
-pub mod protocol;
 pub mod handler;
+pub mod protocol;
 
 use anyhow::Result;
-use tokio::net::{UnixListener, UnixStream};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
-use std::sync::Arc;
-use protocol::{Request, Response, PushEvent, encode_frame};
 use handler::AppState;
+use protocol::{encode_frame, PushEvent, Request, Response};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
 
 pub async fn start_server(socket_path: &str, state: Arc<AppState>) -> Result<()> {
     let _ = std::fs::remove_file(socket_path);
@@ -53,7 +53,7 @@ async fn handle_connection(stream: UnixStream, state: Arc<AppState>) -> Result<(
     loop {
         let mut len_buf = [0u8; 4];
         match reader.read_exact(&mut len_buf).await {
-            Ok(_)  => {}
+            Ok(_) => {}
             Err(_) => break, // client disconnected
         }
         let len = u32::from_be_bytes(len_buf) as usize;
@@ -81,7 +81,11 @@ async fn handle_connection(stream: UnixStream, state: Arc<AppState>) -> Result<(
 pub async fn push_event(state: &AppState, op: &str, data: serde_json::Value) {
     let guard = state.conn_tx.lock().await;
     if let Some(tx) = guard.as_ref() {
-        let event = PushEvent { push: true, op: op.to_string(), data };
+        let event = PushEvent {
+            push: true,
+            op: op.to_string(),
+            data,
+        };
         if let Ok(bytes) = rmp_serde::to_vec_named(&event) {
             let _ = tx.send(encode_frame(&bytes));
         }

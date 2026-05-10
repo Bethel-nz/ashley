@@ -1,5 +1,5 @@
 import type { AshleyBridge } from "./bridge";
-import { LOOP_MEMORY_BUDGET, LOOP_WINDOW_SIZE } from "./constants";
+import { LOOP_MEMORY_BUDGET, LOOP_WINDOW_SIZE, MODEL_JUDGE } from "./constants";
 import { getGuardrails } from "./guardrails";
 import type { LLMResponse } from "./llm";
 import {
@@ -9,8 +9,11 @@ import {
 	buildSystemPrompt,
 	loadSystemPrompt,
 } from "./prompt";
-import { ReflectiveModule } from "./reflective";
-import type { ApprovalFn, ToolRegistry } from "./tools/registry";
+import { ReflectiveModule, type ReflectiveProgress } from "./reflective";
+import { CriticModule } from "./critic";
+import { callProviderWithModel } from "./provider";
+import type { ApprovalFn, ToolRegistry, OpenAITool } from "./tools/registry";
+import type { ToolManager } from "./tools/manager";
 
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 
@@ -18,11 +21,173 @@ function dbg(label: string, data?: unknown) {
 	if (!DEBUG) return;
 	const prefix = `\x1b[2m[dbg:${label}]\x1b[0m`;
 	if (data === undefined) {
-		console.error(prefix);
+		console.log(prefix);
 	} else {
-		console.error(prefix, JSON.stringify(data, null, 2));
+		console.log(prefix, JSON.stringify(data, null, 2));
 	}
 }
+
+type ToolContextEvent = {
+	active: string[];
+	loaded: string[];
+	source: string;
+};
+
+const CORE_TOOLS = new Set([
+	"consult_tool_manager",
+	"get_date_time",
+	"remember_fact",
+	"search_chats",
+	"recall_full_history",
+]);
+
+const TOOL_GROUPS: Record<string, string[]> = {
+	memory: [
+		"remember_fact",
+		"correct_fact",
+		"forget_fact",
+		"search_chats",
+		"recall_full_history",
+		"search_memory_scoped",
+		"query_memory_by_date",
+	],
+	filesystem: [
+		"find_file",
+		"read_file",
+		"write_file",
+		"list_edits",
+		"revert_edit",
+		"grep_file",
+		"get_file_outline",
+		"index_filesystem",
+		"ingest_document",
+		"scan_photos",
+	],
+	web: [
+		"search_web",
+		"browser_task",
+		"research_task",
+		"search_papers",
+		"navigate",
+		"back",
+		"forward",
+		"click",
+		"hover",
+		"type",
+		"scroll",
+		"find",
+		"tab",
+		"snapshot",
+		"console_logs",
+		"network_requests",
+		"save_page",
+	],
+	system: [
+		"get_weather",
+		"get_active_app",
+		"observe_screen",
+		"start_screen_watch",
+		"stop_screen_watch",
+		"window_control",
+		"control_window",
+		"mouse_action",
+	],
+	planning: [
+		"plan_and_run",
+		"create_goal",
+		"list_goals",
+		"update_goal_progress",
+		"create_reminder",
+		"create_commitment",
+		"propose_commitment",
+		"list_commitments",
+		"update_commitment",
+		"mark_commitment_done",
+		"list_plans",
+		"get_plan",
+		"resume_plan",
+	],
+	communication: [
+		"notify",
+		"run_shortcut",
+		"queue_shortcut",
+		"remember_contact",
+		"lookup_contact",
+		"list_contacts",
+	],
+	meta: [
+		"evaluate_own_response",
+		"observe_personality",
+		"request_user_input",
+		"yield_to_human",
+		"write_output",
+		"propose_tool",
+		"approve_tool",
+		"reject_tool",
+		"consult_tool_manager",
+	],
+	extensions: ["run_extension", "list_extensions", "save_extension"],
+	wiki: ["list_wiki", "read_wiki", "browse_history"],
+};
+
+const TOOL_GROUP_PATTERNS: Array<[keyof typeof TOOL_GROUPS, RegExp]> = [
+	["memory", /\b(remember|recall|memory|chat history|conversation|correct|wrong|forget|fact|profile|you said|i said)\b/i],
+	["filesystem", /\b(file|folder|path|code|repo|read|write|edit|grep|search.*file|find.*file|log|csv|json|toml|md|rust|typescript|tsx?)\b/i],
+	["web", /\b(web|browser|search online|google|site|url|http|paper|research|news|latest)\b/i],
+	["system", /\b(weather|screen|window|app|mouse|click|active app|desktop|terminal)\b/i],
+	["planning", /\b(plan|goal|reminder|todo|deadline|commitment|schedule|task)\b/i],
+	["communication", /\b(notify|notification|shortcut|contact|call|text|message|email)\b/i],
+	["extensions", /\b(extension|tool|macro|recipe|csv|parse|transform|script)\b/i],
+	["meta", /\b(evaluate|check your answer|verify|personality|approve tool|reject tool)\b/i],
+	["wiki", /\b(wiki|docs|documentation|knowledge base|notes)\b/i],
+];
+
+const TOOL_LOADING_DIRECTIVE =
+	"[SYSTEM: tool_loading]\n" +
+	"Only a focused subset of tools is visible. If the visible tools do not fit the request, call consult_tool_manager with the intent instead of guessing or claiming a tool is unavailable.";
+
+function selectInitialToolNames(userMessage: string): Set<string> {
+	const names = new Set(CORE_TOOLS);
+
+	for (const [group, pattern] of TOOL_GROUP_PATTERNS) {
+		if (pattern.test(userMessage)) {
+			for (const tool of TOOL_GROUPS[group]) names.add(tool);
+		}
+	}
+
+	if (names.size === CORE_TOOLS.size) {
+		for (const tool of TOOL_GROUPS.meta) names.add(tool);
+	}
+
+	return names;
+}
+
+function addToolNames(target: Set<string>, names: Iterable<string>): string[] {
+	const loaded: string[] = [];
+	for (const name of names) {
+		if (!target.has(name)) {
+			target.add(name);
+			loaded.push(name);
+		}
+	}
+	return loaded;
+}
+
+function recommendedToolNames(output: unknown): string[] {
+	if (!output || typeof output !== "object") return [];
+	const rec = output as any;
+	const names: string[] = [];
+	if (rec.primary?.tool) names.push(rec.primary.tool);
+	for (const alt of rec.alternatives ?? []) {
+		if (alt.tool) names.push(alt.tool);
+	}
+	return names;
+}
+
+const FALLBACK_TOOLS = new Set([
+	"plan_and_run",
+	"evaluate_own_response",
+]);
 
 type Message = {
 	role: string;
@@ -34,6 +199,7 @@ type Message = {
 interface AgentLoopOptions {
 	bridge: AshleyBridge;
 	registry: ToolRegistry;
+	toolManager?: ToolManager;
 	sessionId: string;
 	callLLM: (
 		systemPrompt: string,
@@ -43,6 +209,13 @@ interface AgentLoopOptions {
 	) => Promise<LLMResponse>;
 	approve: ApprovalFn;
 	onToken?: (text: string) => void;
+	onToolContextChange?: (event: ToolContextEvent) => void;
+	/**
+	 * Override the reflective module's progress reporter. Defaults to a stdout
+	 * "thinking..." line — TUI callers should pass a no-op so the alt-screen
+	 * isn't corrupted, since the higher-level mode already covers it.
+	 */
+	reflectiveProgress?: ReflectiveProgress;
 }
 
 interface TurnOptions {
@@ -52,18 +225,38 @@ interface TurnOptions {
 	 * Ashley's response is persisted so conversation history stays clean.
 	 */
 	synthetic?: boolean;
+	/**
+	 * Who initiated this turn. "user" = explicit user request. "idle" = autonomous.
+	 * Idle turns have strict abort rules: max 2 ReAct steps, no plan_and_run,
+	 * silent abort on empty tool results.
+	 */
+	initiator?: "user" | "idle";
 }
 
 export class AgentLoop {
 	private window: Message[] = [];
 	private basePrompt: string = "";
 	private reflective: ReflectiveModule;
+	private critic: CriticModule;
 	private _busy = false;
 	/** Consecutive turns with zero tool calls — escalates to planner at threshold. */
 	private _consecutiveFreeformTurns = 0;
+	/** Dynamic tool set for the current turn. Starts minimal, expands via consult_tool_manager. */
+	private _dynamicToolNames = new Set<string>();
 
 	constructor(private opts: AgentLoopOptions) {
-		this.reflective = new ReflectiveModule(opts.bridge, (sys, msgs, tools) =>
+		this.reflective = new ReflectiveModule(
+			opts.bridge,
+			(sys, msgs, tools) =>
+				callProviderWithModel(
+					process.env.ASHLEY_REFLECTIVE_MODEL ?? MODEL_JUDGE,
+					sys,
+					msgs,
+					tools,
+				),
+			opts.reflectiveProgress,
+		);
+		this.critic = new CriticModule((sys, msgs, tools) =>
 			opts.callLLM(sys, msgs, tools),
 		);
 	}
@@ -71,6 +264,19 @@ export class AgentLoop {
 	/** True while a turn is in flight. Callers should skip rather than queue. */
 	get isBusy(): boolean {
 		return this._busy;
+	}
+
+	/** Currently active tool names for this turn (dynamic loading). */
+	get activeToolNames(): string[] {
+		return Array.from(this._dynamicToolNames);
+	}
+
+	private emitToolContext(source: string, loaded: string[] = []) {
+		this.opts.onToolContextChange?.({
+			active: this.activeToolNames,
+			loaded,
+			source,
+		});
 	}
 
 	async init() {
@@ -169,6 +375,15 @@ export class AgentLoop {
 			{ role: "user", content: userMessage },
 		];
 
+		// IDLE CONSTRAINTS
+		// If this turn was initiated by the idle engine, apply strict rules:
+		// - Max 2 ReAct iterations (user gets 10)
+		// - No plan_and_run (idle tasks must be simple single-shot)
+		// - Abort silently on empty tool results or errors
+		const isIdle = opts.initiator === "idle";
+		const maxIterations = isIdle ? 2 : g.maxReactTurns;
+		const idleAbortTools = new Set(["find_file", "search_chats", "index_filesystem", "browser_task"]);
+
 		// 3 & 4. ReAct CALL + DISPATCH cycle
 		//
 		// Each iteration is one Reason→Act→Observe step:
@@ -183,7 +398,41 @@ export class AgentLoop {
 		// Freeform escalation: if Ashley has responded twice in a row without using any
 		// tools, she is likely reasoning in circles. Inject a hard directive before the
 		// next LLM call to force escalation to plan_and_run.
-		const tools = registry.toTools();
+		//
+		// DYNAMIC TOOL LOADING: start with core tools plus cheap keyword-selected
+		// groups. If the visible tools do not fit, Ashley asks consult_tool_manager
+		// and the recommended tools are injected for the next ReAct step.
+		this._dynamicToolNames = selectInitialToolNames(userMessage);
+		if (this._consecutiveFreeformTurns >= 2) {
+			addToolNames(this._dynamicToolNames, FALLBACK_TOOLS);
+		}
+		let tools: OpenAITool[];
+		this.emitToolContext("initial", this.activeToolNames);
+
+		const buildToolList = (): OpenAITool[] => {
+			const all = registry.toTools();
+			return all.filter(
+				(t) => this._dynamicToolNames.has(t.name) && !(isIdle && t.name === "plan_and_run"),
+			);
+		};
+
+		tools = buildToolList();
+		messages.unshift({ role: "system", content: TOOL_LOADING_DIRECTIVE });
+		if (isIdle) {
+			// Add idle rules to system prompt
+			messages.unshift({
+				role: "system",
+				content:
+					"[SYSTEM: IDLE MODE]\n" +
+					"You are operating in autonomous idle mode. You suggested this action; the user did NOT request it.\n" +
+					"Rules:\n" +
+					"1. If a tool returns empty results or an error, STOP immediately. Do not try alternative queries.\n" +
+					"2. You have a maximum of 1 tool call. Do not chain searches.\n" +
+					"3. Never use plan_and_run.\n" +
+					"4. If the path isn't perfectly clear, abandon the task silently (return empty string).\n" +
+					"The goal is low-cost, low-friction assistance. When in doubt, abort.",
+			});
+		}
 		if (this._consecutiveFreeformTurns >= 2) {
 			dbg("freeform:escalation_directive", {
 				consecutiveFreeformTurns: this._consecutiveFreeformTurns,
@@ -209,6 +458,7 @@ export class AgentLoop {
 		let llmResp = await callLLM(systemPrompt, messages, tools, bufferingToken);
 		let iterations = 0;
 		const toolsUsed = new Set<string>();
+		const toolResultsHistory: Array<{ tool: string; summary: string }> = [];
 
 		if (llmResp.toolCalls.length === 0) {
 			// No tools — this is already the final response. Flush buffer to screen.
@@ -216,8 +466,8 @@ export class AgentLoop {
 		}
 
 		while (llmResp.toolCalls.length > 0) {
-			if (++iterations > g.maxReactTurns) {
-				dbg("max_iterations_reached", { iterations });
+			if (++iterations > maxIterations) {
+				dbg("max_iterations_reached", { iterations, isIdle });
 				break;
 			}
 
@@ -243,35 +493,117 @@ export class AgentLoop {
 			// Enforces sequential execution of approval prompts so they don't overwrite each other in the terminal UI.
 			let approvalQueue: Promise<boolean> = Promise.resolve(true);
 			const serializedApprove: ApprovalFn = (name, input) => {
-				const next = approvalQueue.then(() => approve(name, input));
+				const next = approvalQueue.then(async () => {
+					const startedAt = Date.now();
+					const granted = await approve(name, input);
+					const latencyMs = Date.now() - startedAt;
+
+					bridge
+						.send({
+							op: "record_feedback",
+							action_type: `tool:${name}`,
+							user_response: granted ? "Accepted" : "Rejected",
+							response_latency_ms: latencyMs,
+							interruption_cost: 0,
+						})
+						.catch(() => null);
+
+					if (!granted) {
+						bridge
+							.send({
+								op: "reject_tool",
+								name,
+							})
+							.catch(() => null);
+					}
+
+					return granted;
+				});
 				approvalQueue = next.catch(() => false);
 				return next;
 			};
 
+			const { toolManager } = this.opts;
 			const settled = await Promise.all(
 				llmResp.toolCalls.map(async (tc) => {
 					toolsUsed.add(tc.name);
 					let output: any;
+					let success = false;
 					try {
 						output = await registry.dispatch(
 							tc.name,
 							tc.input,
 							serializedApprove,
 						);
+						success = true;
 					} catch (e) {
-						output = { error: String(e) };
+						const errStr = String(e);
+						// TOOL MANAGER INTERCEPTION — unknown tool redirect
+						if (errStr.includes("Unknown tool") && toolManager) {
+							const redirect = await toolManager.handleUnknownTool(
+								tc.name,
+								userMessage,
+							);
+							output = redirect;
+						} else {
+							output = { error: errStr };
+						}
+					}
+					// Record usage asynchronously — non-blocking
+					if (toolManager) {
+						toolManager.recordUsage(tc.name, userMessage, success).catch(() => {});
 					}
 					dbg(`react:observe ${tc.name}`, output);
-					return { id: tc.id, output };
+					return { id: tc.id, name: tc.name, output };
 				}),
 			);
 
-			for (const { id, output } of settled) {
+			for (const { id, name, output } of settled) {
+				// DYNAMIC TOOL LOADING: if consult_tool_manager returned recommendations,
+				// inject the suggested tools into the active set for subsequent iterations.
+				if (name === "consult_tool_manager" && output && typeof output === "object") {
+					const loaded = addToolNames(
+						this._dynamicToolNames,
+						recommendedToolNames(output),
+					);
+					tools = buildToolList();
+					this.emitToolContext("consult_tool_manager", loaded);
+					dbg("dynamic:tools_loaded", {
+						from: "consult_tool_manager",
+						loaded,
+						active: Array.from(this._dynamicToolNames),
+					});
+				}
+
 				messages.push({
 					role: "tool",
 					tool_call_id: id,
 					content: JSON.stringify(output),
 				});
+				// Accumulate for critic pass
+				const summary = typeof output === "object"
+					? JSON.stringify(output).slice(0, 200)
+					: String(output).slice(0, 200);
+				toolResultsHistory.push({ tool: name, summary });
+
+				// IDLE ABORT: if an idle task hits empty results or errors on search tools,
+				// silently abort instead of searching in circles for hours.
+				if (isIdle && idleAbortTools.has(name)) {
+					const isEmpty = (output: any): boolean => {
+						if (Array.isArray(output) && output.length === 0) return true;
+						if (output && typeof output === "object") {
+							if (output.error) return true;
+							if (output.results && Array.isArray(output.results) && output.results.length === 0) return true;
+							if (output.files && Array.isArray(output.files) && output.files.length === 0) return true;
+						}
+						return false;
+					};
+					if (isEmpty(output)) {
+						dbg("idle:abort", { tool: name, reason: "empty_or_error" });
+						// Return empty string silently — no user message, no further searches
+						return "";
+					}
+				}
 			}
 
 			// Silent — no onToken. Only the final post-loop response is shown.
@@ -343,12 +675,28 @@ export class AgentLoop {
 			consecutiveFreeformTurns: this._consecutiveFreeformTurns,
 		});
 
+		// QUERY ROUTER — heuristic pass/fail for reflect + critic
+		// Simple queries (no tools or 1 simple tool) skip Round 2 (REFLECT) and
+		// Round 3 (CRITIC).  This saves ~500-1500ms and token cost on trivial
+		// turns like "what's the weather" or "capital of France".
+		const SIMPLE_TOOLS = new Set([
+			"get_weather",
+			"read_file",
+			"get_active_app",
+			"observe_screen",
+			"search_web",
+		]);
+		const isSimple =
+			toolsUsed.size === 0 ||
+			(toolsUsed.size === 1 && SIMPLE_TOOLS.has([...toolsUsed][0]));
+		dbg("query:router", { isSimple, toolsUsed: [...toolsUsed] });
+
 		// 5. REFLECT — verify personal claims before responding.
 		// Skip when real-time observation tools were used — those responses are
 		// grounded in live tool output, not DB memory, so DB fact-checking is wrong.
 		const REALTIME_TOOLS = new Set(["observe_screen", "start_screen_watch", "get_active_app", "read_file", "search_web", "search_papers", "get_weather"]);
 		const usedRealtimeTool = [...toolsUsed].some(t => REALTIME_TOOLS.has(t));
-		if (g.reflectiveEnabled && llmResp.text && !usedRealtimeTool) {
+		if (g.reflectiveEnabled && llmResp.text && !usedRealtimeTool && !isSimple) {
 			const report = await this.reflective.check(llmResp.text);
 			dbg("reflective:report", {
 				claims: report.claims.length,
@@ -391,6 +739,28 @@ export class AgentLoop {
 					const revised = await callLLM(systemPrompt, messages, []);
 					if (revised.text) llmResp = revised;
 				}
+			}
+		}
+
+		// 5a. CRITIC — final latent verification before emitting.
+		// Round 3 of multi-round refinement: verify the response actually answers
+		// the user's question and uses all relevant tool results. Entirely internal.
+		if (toolsUsed.size > 0 && llmResp.text && toolResultsHistory.length > 0 && !isSimple) {
+			const criticResult = await this.critic.critique(
+				userMessage,
+				llmResp.text,
+				toolResultsHistory,
+			);
+
+			if (criticResult.hasIssues && criticResult.revisedText) {
+				dbg("critic:revision", {
+					reasoning: criticResult.reasoning,
+					originalLength: llmResp.text.length,
+					revisedLength: criticResult.revisedText.length,
+				});
+				llmResp = { ...llmResp, text: criticResult.revisedText };
+			} else {
+				dbg("critic:approved", { reasoning: criticResult.reasoning });
 			}
 		}
 

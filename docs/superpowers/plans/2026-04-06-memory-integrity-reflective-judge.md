@@ -8,12 +8,12 @@
 
 **Tech Stack:** Bun, TypeScript, `bun:test`, Rust (aurora_db, memvid_core, serde_json), `openai` npm package (already installed), existing `AshleyBridge`, `callProvider`, `ReflectiveModule`, `AgentLoop`.
 
----
+
 
 ## File Map
 
 | File | Action | Responsibility |
-|---|---|---|
+||||
 | `ashley-agent/src/tools/builtin.ts` | **Modify** | Add `correct_fact` tool (Task 1) and `query_memory_by_date` tool (Task 3) |
 | `ashley-agent/src/date-resolver.ts` | **Create** | Converts relative date expressions → ISO 8601 date ranges |
 | `ashley-agent/src/tests/date-resolver.test.ts` | **Create** | Unit tests for date resolver |
@@ -26,7 +26,7 @@
 | `ashley-core/src/ipc/protocol.rs` | **Modify** | Add `RecallByDate { query, start_iso, end_iso, top_k }` variant |
 | `ashley-core/src/ipc/handler.rs` | **Modify** | Handle `RecallByDate` |
 
----
+
 
 ## Task 0: Adaptive recall in `do_search`
 
@@ -178,7 +178,7 @@ git add ashley-core/src/memory/memvid.rs
 git commit -m "feat(memvid): adaptive cliff detection in do_search via find_adaptive_cutoff"
 ```
 
----
+
 
 ## Task 1: `correct_fact` builtin tool
 
@@ -294,7 +294,7 @@ git add ashley-agent/src/tools/builtin.ts ashley-agent/src/tests/correct-fact.te
 git commit -m "feat(tools): add correct_fact tool for atomic fact correction"
 ```
 
----
+
 
 ## Task 2: Rust — `search_by_date_range` + `RecallByDate` IPC op
 
@@ -541,7 +541,7 @@ git add ashley-core/src/memory/memvid.rs ashley-core/src/ipc/protocol.rs ashley-
 git commit -m "feat(core): add search_by_date_range and RecallByDate IPC op for temporal memory queries"
 ```
 
----
+
 
 ## Task 3: TypeScript date resolver + `query_memory_by_date` tool
 
@@ -835,7 +835,7 @@ git add ashley-agent/src/date-resolver.ts ashley-agent/src/tests/date-resolver.t
 git commit -m "feat(tools): date resolver and query_memory_by_date tool for temporal memory retrieval"
 ```
 
----
+
 
 ## Task 4: `callProviderWithModel` + upgraded `ReflectiveModule`
 
@@ -1338,7 +1338,7 @@ git add ashley-agent/src/provider.ts ashley-agent/src/llm.ts ashley-agent/src/re
 git commit -m "feat(reflective): upgrade to gpt-oss-120b judge with tool-call loop and FactCheckReport"
 ```
 
----
+
 
 ## Task 5: Update `loop.ts` REFLECT step for `FactCheckReport`
 
@@ -1447,7 +1447,7 @@ git add ashley-agent/src/loop.ts
 git commit -m "feat(loop): REFLECT step uses FactCheckReport — structured corrections for INVENTED and CONTRADICTED claims"
 ```
 
----
+
 
 ## Self-Review
 

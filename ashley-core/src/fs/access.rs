@@ -1,37 +1,57 @@
 // ashley-core/src/fs/access.rs
 use anyhow::Result;
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Serialize, Debug)]
 pub struct ReadResult {
-    pub path:        String,
-    pub content:     String,
+    pub path: String,
+    pub content: String,
     pub total_lines: usize,
     pub shown_lines: usize,
-    pub truncated:   bool,
+    pub truncated: bool,
 }
 
 const DEFAULT_MAX_LINES: usize = 500;
-const HARD_MAX_LINES:    usize = 2000;
-const MAX_FILE_BYTES:    u64   = 50 * 1024 * 1024;
+const HARD_MAX_LINES: usize = 2000;
+const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Returns true if `path` is inside one of Ashley's safe zones.
 pub fn is_jailed(path: &Path) -> bool {
-    let home = std::env::var("HOME").unwrap_or_default();
-    if home.is_empty() {
+    let Some(home) = dirs::home_dir() else {
         return false;
-    }
+    };
     let zones = [
-        format!("{}/dev",       home),
-        format!("{}/Documents", home),
-        format!("{}/Downloads", home),
-        format!("{}/Music",     home),
+        home.join("dev"),
+        home.join("Documents"),
+        home.join("Downloads"),
+        home.join("Music"),
     ];
-    // Canonicalize to resolve symlinks / ..'s before comparing
-    let canonical = std::fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf());
-    zones.iter().any(|z| canonical.starts_with(z))
+    // Canonicalize existing paths to resolve symlinks. For files that do not
+    // exist yet, lexically normalize so `~/dev/../.ssh/file` cannot pass.
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical(path));
+    zones.iter().any(|z| {
+        let zone = std::fs::canonicalize(z).unwrap_or_else(|_| normalize_lexical(z));
+        canonical.starts_with(zone)
+    })
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+
+    normalized
 }
 
 /// Read a file, returning at most `max_lines` lines (default 500, hard cap 2000).
@@ -47,8 +67,7 @@ pub fn read_file_safe(path: &str, max_lines: Option<usize>) -> Result<ReadResult
         ));
     }
 
-    let meta = std::fs::metadata(p)
-        .map_err(|e| anyhow::anyhow!("Cannot stat {}: {}", path, e))?;
+    let meta = std::fs::metadata(p).map_err(|e| anyhow::anyhow!("Cannot stat {}: {}", path, e))?;
 
     if meta.len() > MAX_FILE_BYTES {
         return Err(anyhow::anyhow!(
@@ -57,8 +76,8 @@ pub fn read_file_safe(path: &str, max_lines: Option<usize>) -> Result<ReadResult
         ));
     }
 
-    let content = std::fs::read_to_string(p)
-        .map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path, e))?;
+    let content =
+        std::fs::read_to_string(p).map_err(|e| anyhow::anyhow!("Cannot read {}: {}", path, e))?;
 
     let all_lines: Vec<&str> = content.lines().collect();
     let total_lines = all_lines.len();
@@ -68,8 +87,8 @@ pub fn read_file_safe(path: &str, max_lines: Option<usize>) -> Result<ReadResult
     let shown_content = all_lines[..shown_lines_count].join("\n");
 
     Ok(ReadResult {
-        path:        path.to_string(),
-        content:     shown_content,
+        path: path.to_string(),
+        content: shown_content,
         total_lines,
         shown_lines: shown_lines_count,
         truncated,
@@ -79,8 +98,8 @@ pub fn read_file_safe(path: &str, max_lines: Option<usize>) -> Result<ReadResult
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use std::fs;
+    use tempfile::tempdir;
 
     #[test]
     fn test_is_jailed_accepts_home_dev() {
@@ -100,6 +119,16 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_default();
         let p = std::path::Path::new(&home).join(".ssh/id_rsa");
         assert!(!is_jailed(&p), "~/.ssh should not be allowed");
+    }
+
+    #[test]
+    fn test_is_jailed_rejects_parent_escape_from_dev() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let p = std::path::Path::new(&home).join("dev/../.ssh/ashley_escape_test");
+        assert!(
+            !is_jailed(&p),
+            "path escaping ~/dev with .. must not be allowed"
+        );
     }
 
     #[test]
@@ -137,6 +166,9 @@ mod tests {
         let result = read_file_safe("/etc/hosts", None);
         assert!(result.is_err(), "should reject /etc/hosts");
         let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("Access denied"), "error message should mention Access denied");
+        assert!(
+            msg.contains("Access denied"),
+            "error message should mention Access denied"
+        );
     }
 }

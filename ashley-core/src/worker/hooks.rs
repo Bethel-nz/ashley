@@ -14,13 +14,13 @@
 //     replied within REMINDER_MINUTES, sends a direct desktop notification.
 //     (This one is always direct — no LLM needed for a "still here" ping.)
 
-use anyhow::Result;
-use std::sync::Arc;
 use crate::ipc::handler::AppState;
 use crate::ipc::push_event;
 use crate::memory::facts::upsert_fact;
-use crate::memory::turns::fetch_recent;
 use crate::memory::reminders::{list_due, mark_sent};
+use crate::memory::turns::fetch_recent;
+use anyhow::Result;
+use std::sync::Arc;
 
 const REMINDER_MINUTES: i64 = 10;
 
@@ -66,7 +66,8 @@ async fn fire_due_reminders(state: &Arc<AppState>) -> Result<()> {
                     "title": reminder.title,
                     "body":  body,
                 }),
-            ).await;
+            )
+            .await;
         } else {
             // No client — fall back to direct desktop notification
             send_notification(&reminder.title, body);
@@ -79,7 +80,9 @@ async fn fire_due_reminders(state: &Arc<AppState>) -> Result<()> {
 
 async fn check_no_response_reminder(db: &aurora_db::Aurora) -> Result<()> {
     let recent = fetch_recent(db, 2).await?;
-    let Some(last) = recent.last() else { return Ok(()) };
+    let Some(last) = recent.last() else {
+        return Ok(());
+    };
 
     // Only fire if Ashley sent the last message (user hasn't responded yet).
     // Checking that ashley_msg is non-empty and user_msg is from this same turn.
@@ -95,18 +98,27 @@ async fn check_no_response_reminder(db: &aurora_db::Aurora) -> Result<()> {
 
     // Deduplicate: only fire once per turn.
     let facts = crate::memory::facts::fetch_all_facts(db).await?;
-    let already_notified = facts.iter()
-        .any(|f| f.key == "_hook_last_nr_notified_at"
-            && f.value.as_str() == Some(last.created_at.as_str()));
+    let already_notified = facts.iter().any(|f| {
+        f.key == "_hook_last_nr_notified_at" && f.value.as_str() == Some(last.created_at.as_str())
+    });
     if already_notified {
         return Ok(());
     }
 
     let preview: String = last.ashley_msg.chars().take(80).collect();
-    let preview = if last.ashley_msg.len() > 80 { format!("{}…", preview) } else { preview };
+    let preview = if last.ashley_msg.len() > 80 {
+        format!("{}…", preview)
+    } else {
+        preview
+    };
     send_notification("Ashley", &format!("Still here: \"{preview}\""));
 
-    upsert_fact(db, "_hook_last_nr_notified_at", &serde_json::json!(last.created_at)).await?;
+    upsert_fact(
+        db,
+        "_hook_last_nr_notified_at",
+        &serde_json::json!(last.created_at),
+    )
+    .await?;
 
     Ok(())
 }
