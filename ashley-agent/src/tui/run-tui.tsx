@@ -174,8 +174,8 @@ export async function runTui() {
 	// and leaves the terminal in raw/alt-screen mode.
 	process.on("uncaughtException", (err) => {
 		console.error(err);
+		process.exitCode = 1;
 		renderer.destroy();
-		process.exit(1);
 	});
 
 	// Rejections are usually recoverable in long-lived async chains (idle,
@@ -187,6 +187,7 @@ export async function runTui() {
 
 	let currentAssistantId: string | null = null;
 	let toolStartTimes = new Map<string, number>();
+	let streamedThisTurn = false;
 
 	// Show "Starting..." immediately
 	actions.appendSystemMessage("Starting ashley-core...");
@@ -203,6 +204,7 @@ export async function runTui() {
 		actions.setGenerating(true);
 		actions.setMode("thinking");
 		currentAssistantId = null;
+		streamedThisTurn = false;
 		try {
 			const reply = await loop.turn(text, opts);
 			// Fire-and-forget TTS so the text lands in the chat panel
@@ -221,19 +223,29 @@ export async function runTui() {
 	};
 
 	const submitMessage = async (text: string) => {
-	        if (!text.trim()) return;
-	        actions.appendUserMessage(text);
-	        const reply = await runTurn(text);
-	        // onToken streams partial assistant content into a message; only append
-	        // the full reply if no streamed message was created (non-streaming path).
-	        if (typeof reply === "string" && !currentAssistantId) {
-	                actions.appendAssistantMessage(reply);
-	        }
+		if (!text.trim()) return;
+		actions.appendUserMessage(text);
+		const reply = await runTurn(text);
+		// onToken streams provider chunks when available. Some model/provider
+		// paths return only a final string; animate that so the TUI still feels
+		// alive instead of dumping a wall of text at once.
+		if (typeof reply === "string" && !streamedThisTurn) {
+			await emitAssistantText(reply);
+		}
+	};
+	const startSession = async () => {
+		if (state.isGenerating) return;
+		try {
+			const startupMessage = await fetchStartupMessage(bridge, dataDir);
+			await runTurn(startupMessage, { synthetic: true });
+		} catch {
+			actions.appendSystemMessage("Startup greeting failed.");
+		}
 	};
 	// Render immediately — this takes over the terminal
 	render(
 		() => (
-			<TuiContext.Provider value={{ ...store, submitMessage } as any}>
+			<TuiContext.Provider value={{ ...store, submitMessage, startSession } as any}>
 				<App />
 			</TuiContext.Provider>
 		),
@@ -251,9 +263,10 @@ export async function runTui() {
 		actions.appendSystemMessage(`Core failed: ${e.message}`);
 		// renderer.destroy() runs onDestroy (which is a no-op here since core
 		// is null and idle/voice haven't been created yet) then restores the
-		// terminal. process.exit follows so index.ts doesn't continue.
+		// terminal. exitCode marks failure without bypassing OpenTUI cleanup.
+		process.exitCode = 1;
 		renderer.destroy();
-		process.exit(1);
+		return;
 	}
 
 	// ── 3. Connect bridge and build runtime ─────────────────────────────────
@@ -279,11 +292,20 @@ export async function runTui() {
 		sessionId: `session-${Date.now()}`,
 		callLLM,
 		approve: async (name, input) => {
+			if (name === "observe_screen") return true;
+			if (
+				name === "mouse_action" &&
+				((input.action as string) === "move" ||
+					(input.button as string | undefined) === "none")
+			) {
+				return true;
+			}
 			return new Promise<boolean>((resolve) => {
 				actions.requestApproval(name, input, resolve);
 			});
 		},
 		onToken: (token) => {
+			streamedThisTurn = true;
 			if (!currentAssistantId) {
 				currentAssistantId = actions.appendAssistantMessage(token);
 			} else {
@@ -302,8 +324,33 @@ export async function runTui() {
 		// TUI owns the alt-screen — silence the reflective stdout indicator.
 		// The whole turn already shows as "thinking" in StatusPanel.
 		reflectiveProgress: { onStart() {}, onEnd() {} },
+		validationMode:
+			process.env.ASHLEY_TUI_VALIDATION === "always"
+				? "always"
+				: process.env.ASHLEY_TUI_VALIDATION === "off"
+					? "off"
+					: "auto",
 	});
 	await loop.init();
+
+	async function emitAssistantText(text: string) {
+		if (!text) return;
+		if (!currentAssistantId) {
+			currentAssistantId = actions.appendAssistantMessage("");
+		}
+
+		let rendered = "";
+		for (const chunk of chunkText(text)) {
+			rendered += chunk;
+			actions.updateAssistantMessage(currentAssistantId, rendered);
+			await Bun.sleep(18);
+		}
+	}
+
+	function chunkText(text: string): string[] {
+		const chunks = text.match(/.{1,10}(?:\s|$)|\S+\s?/g);
+		return chunks && chunks.length > 0 ? chunks : [text];
+	}
 
 	// ── 4. Health check (TUI-safe: returns data, never touches stdout) ──────
 	try {
@@ -335,18 +382,22 @@ export async function runTui() {
 	};
 
 	// ── 6. Idle engine ──────────────────────────────────────────────────────
-	idle = new IdleEngine(bridge, async (initiative) => {
-		// runTurn already drops if a turn is in flight; loop.isBusy is the
-		// agent-side check (covers the gap between turns where state.isGenerating
-		// briefly flips back to false but the loop is still tearing down).
-		if (loop.isBusy) return;
-		await runTurn(
-			`[SYSTEM: idle_initiative] You decided on your own to reach out. ` +
-				`Deliver this naturally to the user as if you just thought of it: "${initiative}"`,
-			{ synthetic: true, initiator: "idle" },
-		);
-	});
-	idle.start();
+	// Cost guard: proactive idle turns are opt-in in the TUI. Each idle nudge can
+	// spend a fast-model generation plus a normal Ashley turn.
+	if (process.env.ASHLEY_IDLE === "true") {
+		idle = new IdleEngine(bridge, async (initiative) => {
+			// runTurn already drops if a turn is in flight; loop.isBusy is the
+			// agent-side check (covers the gap between turns where state.isGenerating
+			// briefly flips back to false but the loop is still tearing down).
+			if (loop.isBusy) return;
+			await runTurn(
+				`[SYSTEM: idle_initiative] You decided on your own to reach out. ` +
+					`Deliver this naturally to the user as if you just thought of it: "${initiative}"`,
+				{ synthetic: true, initiator: "idle" },
+			);
+		});
+		idle.start();
+	}
 
 	// ── 7. Reminder push handler ────────────────────────────────────────────
 	bridge.onPush(async (event) => {
@@ -394,11 +445,10 @@ export async function runTui() {
 	}
 
 	// ── 9. Startup turn ─────────────────────────────────────────────────────
-	try {
-		const startupMessage = await fetchStartupMessage(bridge, dataDir);
-		await runTurn(startupMessage, { synthetic: true });
-	} catch (e) {
-		actions.appendSystemMessage("Startup greeting failed.");
+	if (process.env.ASHLEY_STARTUP_TURN === "true") {
+		await startSession();
+	} else {
+		actions.appendSystemMessage("Session idle. Press Ctrl+G to ask Ashley to greet, or just type.");
 	}
 
 	// Lifecycle is owned by OpenTUI: signals → renderer.destroy → onDestroy

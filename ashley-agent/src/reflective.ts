@@ -1,7 +1,7 @@
 //
 // Fact-grounded response validator.
 //
-// Uses openai/gpt-oss-120b as the judge model (configurable via ASHLEY_REFLECTIVE_MODEL).
+// Uses a cheap fact-check model by default (configurable via ASHLEY_REFLECTIVE_MODEL).
 // The judge runs a mini tool-call loop: it may call recall_full, search_chats, and
 // query_memory_by_date during its reasoning chain before returning a FactCheckReport.
 // Judgment happens after dynamic DB retrieval, not against a static context snapshot.
@@ -65,7 +65,10 @@ const STDOUT_PROGRESS: ReflectiveProgress = {
 	},
 };
 
-const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_ROUNDS = Math.max(
+	1,
+	Math.min(6, Number.parseInt(process.env.ASHLEY_REFLECTIVE_MAX_ROUNDS ?? "3", 10) || 3),
+);
 
 const REFLECTIVE_SYSTEM = `You are a factual consistency judge for Ashley, an AI personal assistant.
 
@@ -73,12 +76,19 @@ Your task: verify every personal claim in Ashley's draft response against the us
 
 Procedure:
 1. Read the draft and identify all personal claims — facts about the user (name, deadlines, projects, pets, relationships, preferences, past conversations).
-2. For each claim, call recall_full or search_chats to look it up.
+2. For each claim, call recall_full or search_chats to look it up. Query only the exact claim; avoid broad searches.
 3. For temporal claims ("last Friday", "yesterday", "last week"), call query_memory_by_date with the expression.
 4. Classify each claim:
    - "verified": DB evidence supports it
    - "contradicted": DB says something different — include exact DB value in db_evidence
    - "invented": no DB record found
+
+Rules:
+- Do not use outside knowledge.
+- Do not infer facts from tone, style, or likely context.
+- If DB evidence is missing, mark the claim "invented".
+- If the draft makes no personal factual claims, return an empty claims array without tool calls.
+- Prefer the fewest tool calls that can verify the claims.
 
 When done checking all claims, output ONLY raw JSON — no markdown fences, no prose:
 {

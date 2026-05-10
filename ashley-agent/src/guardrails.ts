@@ -12,7 +12,8 @@
 //   ASHLEY_REFLECTIVE_ENABLED  — enable fact-consistency check (default true)
 //   ASHLEY_PROGRESS_WINDOW     — sliding-window size for plan progress checks (default 4)
 //   ASHLEY_PROGRESS_THRESHOLD  — min score (0–1) before halting plan (default 0.25)
-//   ASHLEY_PROGRESS_ENABLED    — enable sliding-window progress gauge (default true)
+//   ASHLEY_PROGRESS_ENABLED    — enable sliding-window progress gauge (default false)
+//   ASHLEY_VERIFY_PLANS        — enable final LLM plan verification/reruns (default false)
 
 export interface Guardrails {
 	maxReactTurns: number;
@@ -25,6 +26,7 @@ export interface Guardrails {
 	progressWindowSize: number;
 	progressThreshold: number;
 	progressEnabled: boolean;
+	verifyPlansEnabled: boolean;
 }
 
 function envInt(key: string, fallback: number): number {
@@ -58,6 +60,7 @@ export function getGuardrails(): Guardrails {
 			const n = parseFloat(v);
 			return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.25;
 		})(),
-		progressEnabled: envBool("ASHLEY_PROGRESS_ENABLED", true),
+		progressEnabled: envBool("ASHLEY_PROGRESS_ENABLED", false),
+		verifyPlansEnabled: envBool("ASHLEY_VERIFY_PLANS", false),
 	};
 }

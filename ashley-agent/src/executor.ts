@@ -378,7 +378,7 @@ export class PlanExecutor {
             ? "completed"
             : "failed";
 
-        if (finalStatus === "completed" && planGoal) {
+        if (g.verifyPlansEnabled && finalStatus === "completed" && planGoal) {
             const report = await verifyPlanOutcome(
                 planGoal,
                 steps.map((s) => ({

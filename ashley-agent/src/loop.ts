@@ -1,5 +1,10 @@
 import type { AshleyBridge } from "./bridge";
-import { LOOP_MEMORY_BUDGET, LOOP_WINDOW_SIZE, MODEL_JUDGE } from "./constants";
+import {
+	LOOP_MEMORY_BUDGET,
+	LOOP_WINDOW_SIZE,
+	MODEL_CRITIC,
+	MODEL_REFLECTIVE,
+} from "./constants";
 import { getGuardrails } from "./guardrails";
 import type { LLMResponse } from "./llm";
 import {
@@ -12,6 +17,11 @@ import {
 import { ReflectiveModule, type ReflectiveProgress } from "./reflective";
 import { CriticModule } from "./critic";
 import { callProviderWithModel } from "./provider";
+import {
+	CORE_TOOLS,
+	TOOL_GROUPS,
+	toolNamesForGroup,
+} from "./tools/groups";
 import type { ApprovalFn, ToolRegistry, OpenAITool } from "./tools/registry";
 import type { ToolManager } from "./tools/manager";
 
@@ -33,103 +43,6 @@ type ToolContextEvent = {
 	source: string;
 };
 
-const CORE_TOOLS = new Set([
-	"consult_tool_manager",
-	"get_date_time",
-	"remember_fact",
-	"search_chats",
-	"recall_full_history",
-]);
-
-const TOOL_GROUPS: Record<string, string[]> = {
-	memory: [
-		"remember_fact",
-		"correct_fact",
-		"forget_fact",
-		"search_chats",
-		"recall_full_history",
-		"search_memory_scoped",
-		"query_memory_by_date",
-	],
-	filesystem: [
-		"find_file",
-		"read_file",
-		"write_file",
-		"list_edits",
-		"revert_edit",
-		"grep_file",
-		"get_file_outline",
-		"index_filesystem",
-		"ingest_document",
-		"scan_photos",
-	],
-	web: [
-		"search_web",
-		"browser_task",
-		"research_task",
-		"search_papers",
-		"navigate",
-		"back",
-		"forward",
-		"click",
-		"hover",
-		"type",
-		"scroll",
-		"find",
-		"tab",
-		"snapshot",
-		"console_logs",
-		"network_requests",
-		"save_page",
-	],
-	system: [
-		"get_weather",
-		"get_active_app",
-		"observe_screen",
-		"start_screen_watch",
-		"stop_screen_watch",
-		"window_control",
-		"control_window",
-		"mouse_action",
-	],
-	planning: [
-		"plan_and_run",
-		"create_goal",
-		"list_goals",
-		"update_goal_progress",
-		"create_reminder",
-		"create_commitment",
-		"propose_commitment",
-		"list_commitments",
-		"update_commitment",
-		"mark_commitment_done",
-		"list_plans",
-		"get_plan",
-		"resume_plan",
-	],
-	communication: [
-		"notify",
-		"run_shortcut",
-		"queue_shortcut",
-		"remember_contact",
-		"lookup_contact",
-		"list_contacts",
-	],
-	meta: [
-		"evaluate_own_response",
-		"observe_personality",
-		"request_user_input",
-		"yield_to_human",
-		"write_output",
-		"propose_tool",
-		"approve_tool",
-		"reject_tool",
-		"consult_tool_manager",
-	],
-	extensions: ["run_extension", "list_extensions", "save_extension"],
-	wiki: ["list_wiki", "read_wiki", "browse_history"],
-};
-
 const TOOL_GROUP_PATTERNS: Array<[keyof typeof TOOL_GROUPS, RegExp]> = [
 	["memory", /\b(remember|recall|memory|chat history|conversation|correct|wrong|forget|fact|profile|you said|i said)\b/i],
 	["filesystem", /\b(file|folder|path|code|repo|read|write|edit|grep|search.*file|find.*file|log|csv|json|toml|md|rust|typescript|tsx?)\b/i],
@@ -144,19 +57,17 @@ const TOOL_GROUP_PATTERNS: Array<[keyof typeof TOOL_GROUPS, RegExp]> = [
 
 const TOOL_LOADING_DIRECTIVE =
 	"[SYSTEM: tool_loading]\n" +
-	"Only a focused subset of tools is visible. If the visible tools do not fit the request, call consult_tool_manager with the intent instead of guessing or claiming a tool is unavailable.";
+	"Only core tools are visible at first. If the request needs more capability, call load_tool_group with the smallest matching group. Do not guess that a tool is unavailable before loading the relevant group.";
 
 function selectInitialToolNames(userMessage: string): Set<string> {
 	const names = new Set(CORE_TOOLS);
 
-	for (const [group, pattern] of TOOL_GROUP_PATTERNS) {
-		if (pattern.test(userMessage)) {
-			for (const tool of TOOL_GROUPS[group]) names.add(tool);
+	if (process.env.ASHLEY_AUTO_TOOL_GROUPS === "true") {
+		for (const [group, pattern] of TOOL_GROUP_PATTERNS) {
+			if (pattern.test(userMessage)) {
+				for (const tool of TOOL_GROUPS[group] ?? []) names.add(tool);
+			}
 		}
-	}
-
-	if (names.size === CORE_TOOLS.size) {
-		for (const tool of TOOL_GROUPS.meta) names.add(tool);
 	}
 
 	return names;
@@ -182,6 +93,88 @@ function recommendedToolNames(output: unknown): string[] {
 		if (alt.tool) names.push(alt.tool);
 	}
 	return names;
+}
+
+function loadedGroupNames(output: unknown): string[] {
+	if (!output || typeof output !== "object") return [];
+	const group = (output as any).group;
+	return typeof group === "string" ? toolNamesForGroup(group) : [];
+}
+
+const PERSONAL_FACT_PATTERN =
+	/\b(bethel|deadline|project|preference|remember|last time|yesterday|today|tomorrow|last week|birthday|email|phone|contact|mother|father|friend|work|job|meeting|appointment|goal|commitment|fact)\b/i;
+const UNCERTAIN_FACT_PATTERN =
+	/\b(i think|maybe|probably|seems like|as far as i remember|if i recall|not sure|likely)\b/i;
+const COMPLEX_TASK_PATTERN =
+	/\b(implement|refactor|debug|review|architecture|plan|analyze|research|compare|investigate|fix|build|deploy|design|optimize)\b/i;
+
+function shouldRunReflectiveCheck(input: {
+	mode: "auto" | "off" | "always";
+	userMessage: string;
+	responseText: string;
+	toolsUsed: Set<string>;
+	isSimple: boolean;
+	usedRealtimeTool: boolean;
+}): boolean {
+	if (input.mode === "off") return false;
+	if (input.mode === "always") return !!input.responseText && !input.usedRealtimeTool;
+	if (!input.responseText || input.usedRealtimeTool) return false;
+
+	const personalOrMemoryTool = [...input.toolsUsed].some((tool) =>
+		[
+			"remember_fact",
+			"correct_fact",
+			"search_chats",
+			"recall_full_history",
+			"search_memory_scoped",
+			"query_memory_by_date",
+			"remember_contact",
+			"lookup_contact",
+		].includes(tool),
+	);
+	const text = `${input.userMessage}\n${input.responseText}`;
+	return (
+		personalOrMemoryTool ||
+		PERSONAL_FACT_PATTERN.test(text) ||
+		UNCERTAIN_FACT_PATTERN.test(input.responseText)
+	);
+}
+
+function shouldRunCriticReview(input: {
+	mode: "auto" | "off" | "always";
+	userMessage: string;
+	responseText: string;
+	toolsUsed: Set<string>;
+	toolResultsHistory: Array<{ tool: string; summary: string }>;
+	isSimple: boolean;
+}): boolean {
+	if (input.mode === "off") return false;
+	if (input.mode === "always") {
+		return !!input.responseText && input.toolResultsHistory.length > 0;
+	}
+	if (!input.responseText || input.toolResultsHistory.length === 0 || input.isSimple) {
+		return false;
+	}
+
+	const highRiskTool = [...input.toolsUsed].some((tool) =>
+		[
+			"write_file",
+			"plan_and_run",
+			"research_task",
+			"browser_task",
+			"save_extension",
+			"run_extension",
+			"create_goal",
+			"create_reminder",
+			"notify",
+		].includes(tool),
+	);
+	return (
+		highRiskTool ||
+		input.toolsUsed.size >= 2 ||
+		input.responseText.length > 900 ||
+		COMPLEX_TASK_PATTERN.test(input.userMessage)
+	);
 }
 
 const FALLBACK_TOOLS = new Set([
@@ -210,6 +203,7 @@ interface AgentLoopOptions {
 	approve: ApprovalFn;
 	onToken?: (text: string) => void;
 	onToolContextChange?: (event: ToolContextEvent) => void;
+	validationMode?: "auto" | "off" | "always";
 	/**
 	 * Override the reflective module's progress reporter. Defaults to a stdout
 	 * "thinking..." line — TUI callers should pass a no-op so the alt-screen
@@ -249,7 +243,7 @@ export class AgentLoop {
 			opts.bridge,
 			(sys, msgs, tools) =>
 				callProviderWithModel(
-					process.env.ASHLEY_REFLECTIVE_MODEL ?? MODEL_JUDGE,
+					process.env.ASHLEY_REFLECTIVE_MODEL ?? MODEL_REFLECTIVE,
 					sys,
 					msgs,
 					tools,
@@ -257,7 +251,12 @@ export class AgentLoop {
 			opts.reflectiveProgress,
 		);
 		this.critic = new CriticModule((sys, msgs, tools) =>
-			opts.callLLM(sys, msgs, tools),
+			callProviderWithModel(
+				process.env.ASHLEY_CRITIC_MODEL ?? MODEL_CRITIC,
+				sys,
+				msgs,
+				tools,
+			),
 		);
 	}
 
@@ -574,6 +573,19 @@ export class AgentLoop {
 						active: Array.from(this._dynamicToolNames),
 					});
 				}
+				if (name === "load_tool_group" && output && typeof output === "object") {
+					const loaded = addToolNames(
+						this._dynamicToolNames,
+						loadedGroupNames(output),
+					);
+					tools = buildToolList();
+					this.emitToolContext("load_tool_group", loaded);
+					dbg("dynamic:tool_group_loaded", {
+						output,
+						loaded,
+						active: Array.from(this._dynamicToolNames),
+					});
+				}
 
 				messages.push({
 					role: "tool",
@@ -616,6 +628,7 @@ export class AgentLoop {
 		// them correctly before sending. If she used plan_and_run but skipped evaluation,
 		// inject a forcing message and run one more LLM+dispatch cycle.
 		if (
+			process.env.ASHLEY_ENFORCE_SELF_EVAL === "true" &&
 			toolsUsed.has("plan_and_run") &&
 			!toolsUsed.has("evaluate_own_response")
 		) {
@@ -696,8 +709,25 @@ export class AgentLoop {
 		// grounded in live tool output, not DB memory, so DB fact-checking is wrong.
 		const REALTIME_TOOLS = new Set(["observe_screen", "start_screen_watch", "get_active_app", "read_file", "search_web", "search_papers", "get_weather"]);
 		const usedRealtimeTool = [...toolsUsed].some(t => REALTIME_TOOLS.has(t));
-		if (g.reflectiveEnabled && llmResp.text && !usedRealtimeTool && !isSimple) {
-			const report = await this.reflective.check(llmResp.text);
+		const validationMode = this.opts.validationMode ?? "auto";
+		const runReflective =
+			g.reflectiveEnabled &&
+			shouldRunReflectiveCheck({
+				mode: validationMode,
+				userMessage,
+				responseText: llmResp.text ?? "",
+				toolsUsed,
+				isSimple,
+				usedRealtimeTool,
+			});
+		dbg("validation:reflective", {
+			run: runReflective,
+			mode: validationMode,
+			isSimple,
+			usedRealtimeTool,
+		});
+		if (runReflective) {
+			const report = await this.reflective.check(llmResp.text ?? "");
 			dbg("reflective:report", {
 				claims: report.claims.length,
 				skipped: report.skipped,
@@ -734,7 +764,7 @@ export class AgentLoop {
 						`\n\nRevise your response to address only these issues. Change nothing else.`;
 
 					dbg("reflective:correction", { issues: issues.length });
-					messages.push({ role: "assistant", content: llmResp.text });
+					messages.push({ role: "assistant", content: llmResp.text ?? "" });
 					messages.push({ role: "user", content: correctionMsg });
 					const revised = await callLLM(systemPrompt, messages, []);
 					if (revised.text) llmResp = revised;
@@ -745,19 +775,34 @@ export class AgentLoop {
 		// 5a. CRITIC — final latent verification before emitting.
 		// Round 3 of multi-round refinement: verify the response actually answers
 		// the user's question and uses all relevant tool results. Entirely internal.
-		if (toolsUsed.size > 0 && llmResp.text && toolResultsHistory.length > 0 && !isSimple) {
+		const runCritic = shouldRunCriticReview({
+			mode: validationMode,
+			userMessage,
+			responseText: llmResp.text ?? "",
+			toolsUsed,
+			toolResultsHistory,
+			isSimple,
+		});
+		dbg("validation:critic", {
+			run: runCritic,
+			mode: validationMode,
+			toolsUsed: [...toolsUsed],
+			toolResults: toolResultsHistory.length,
+			isSimple,
+		});
+		if (runCritic) {
 			const criticResult = await this.critic.critique(
 				userMessage,
-				llmResp.text,
+				llmResp.text ?? "",
 				toolResultsHistory,
 			);
 
 			if (criticResult.hasIssues && criticResult.revisedText) {
-				dbg("critic:revision", {
-					reasoning: criticResult.reasoning,
-					originalLength: llmResp.text.length,
-					revisedLength: criticResult.revisedText.length,
-				});
+					dbg("critic:revision", {
+						reasoning: criticResult.reasoning,
+						originalLength: llmResp.text?.length ?? 0,
+						revisedLength: criticResult.revisedText.length,
+					});
 				llmResp = { ...llmResp, text: criticResult.revisedText };
 			} else {
 				dbg("critic:approved", { reasoning: criticResult.reasoning });

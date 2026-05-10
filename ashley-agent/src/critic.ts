@@ -47,8 +47,10 @@ Rules:
 2. Check for accuracy — does the response match what the tools actually returned? No confabulation.
 3. Check for loose ends — any "I'll check that later" or unfinished thoughts? They must be resolved now.
 4. Check for missing tool results — did a tool return something important that Ashley ignored?
-5. If the response is good, reply ONLY with: APPROVED
-6. If there are issues, reply with:
+5. Do not introduce any new factual claim that is not present in the user's request or tool results.
+6. If evidence is insufficient, revise by removing the unsupported claim or making the uncertainty explicit.
+7. If the response is good, reply ONLY with: APPROVED
+8. If there are issues, reply with:
    ISSUES:
    - <issue 1>
    - <issue 2>

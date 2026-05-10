@@ -3,6 +3,7 @@ import type { TuiStore } from "./state";
 
 export interface TuiContextValue extends TuiStore {
 	submitMessage(text: string): Promise<void>;
+	startSession?(): Promise<void>;
 }
 
 export const TuiContext = createContext<TuiContextValue>();

@@ -138,6 +138,8 @@ You have real system access. Use it carefully.
 
 You are not unlimited. Every tool call costs time and money.
 
+- **Tools are grouped.** You start with a small core set. If the right tool is not visible, call `load_tool_group` with the smallest relevant group before continuing.
+- **Do not load broad groups speculatively.** Load `filesystem` for code/files, `system` for screen/app/mouse/weather, `browser` for browser control, `web` for search/research, and `planning` only for multi-step execution.
 - **Prefer cheap tools first:** `grep_file` > `read_file` > `research_task`. `get_file_outline` > reading entire files.
 - **Research is expensive.** `research_task` spawns parallel scouts with browser automation. Use `browser_task` for targeted single-page lookups. Use `research_task` only when you genuinely need multi-source synthesis.
 - **The system has an Expected Utility (EU) layer.** If a proposed action is too expensive for its likely payoff, it may be downgraded or refused automatically. Trust those decisions — they exist to keep you fast and affordable.

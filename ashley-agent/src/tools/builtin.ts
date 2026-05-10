@@ -1,11 +1,13 @@
 import type { AshleyBridge } from "../bridge";
+import { MODEL_FAST } from "../constants";
 import { resolveRelativeDate } from "../date-resolver";
 import type { PlanExecutor } from "../executor";
-import { callLLM } from "../llm";
+import { callLLM, callProviderWithModel } from "../llm";
 import { callBrowserTask } from "./browser";
 import { registerExtensionTools } from "./extensions";
 import { registerExternalTools } from "./external";
 import { registerFilesystemTools } from "./filesystem";
+import { registerToolGroupLoader } from "./groups";
 import { ToolManager, registerManagerTool } from "./manager";
 import type { ToolRegistry } from "./registry";
 import { registerResearchTools } from "./research";
@@ -18,6 +20,7 @@ export function registerBuiltins(
 	executor: PlanExecutor,
 	toolManager?: ToolManager,
 ): void {
+	registerToolGroupLoader(registry);
 	registerWikiTools(registry);
 	registerResearchTools(registry, bridge);
 	registerFilesystemTools(registry, bridge);
@@ -849,7 +852,7 @@ export function registerBuiltins(
 				max_steps: {
 					type: "number",
 					description:
-						"Max agent steps before stopping. Default 20. Increase for complex multi-page workflows.",
+						"Max agent steps before stopping. Default uses ASHLEY_BROWSER_MAX_STEPS or 8. Increase for complex multi-page workflows.",
 				},
 				variables: {
 					type: "object",
@@ -874,7 +877,9 @@ export function registerBuiltins(
 			try {
 				const result = await callBrowserTask(input.task as string, {
 					headless: (input.headless as boolean | undefined) ?? false,
-					maxSteps: (input.max_steps as number | undefined) ?? 20,
+					maxSteps:
+						(input.max_steps as number | undefined) ??
+						(Number.parseInt(process.env.ASHLEY_BROWSER_MAX_STEPS ?? "8", 10) || 8),
 					variables: (input.variables as Record<string, any> | undefined) ?? {},
 				});
 				return {
@@ -916,7 +921,8 @@ export function registerBuiltins(
 		},
 		requiresApproval: false,
 		execute: async (input) => {
-			const { text: critique } = await callLLM(
+			const { text: critique } = await callProviderWithModel(
+				process.env.ASHLEY_SELF_REVIEW_MODEL ?? MODEL_FAST,
 				"You are a response quality reviewer. Given a draft response from an AI assistant named Ashley, identify any clear problems: factual errors, unhelpful vagueness, missing context, or wrong tone. Be concise — 2-3 sentences. If the response is good, say 'Looks good.'",
 				[
 					{

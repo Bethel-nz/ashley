@@ -14,6 +14,12 @@ export const MODEL_FAST = "llama-3.1-8b-instant";
 /** High-capability judge used for fact-checking and browser automation. */
 export const MODEL_JUDGE = "openai/gpt-oss-120b";
 
+/** Cheaper fact checker. Reflection is DB/tool-grounded, so it should not need the main model by default. */
+export const MODEL_REFLECTIVE = MODEL_FAST;
+
+/** Larger critic for complex synthesis only. */
+export const MODEL_CRITIC = MODEL_JUDGE;
+
 /** External tool calls (weather, papers) and background workers. */
 export const MODEL_TOOL = "openai/gpt-oss-120b";
 

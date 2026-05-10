@@ -14,10 +14,10 @@
 //   2. Password Gate — hard block on typing into <input type="password">
 //   3. yield_to_human — explicit surrender for CAPTCHAs and sensitive fields
 
-import { MODEL_JUDGE } from "../constants";
+import { MODEL_FAST } from "../constants";
 import { callProviderWithModel } from "../provider";
 
-export const BROWSER_TASK_MODEL = MODEL_JUDGE;
+export const BROWSER_TASK_MODEL = process.env.ASHLEY_BROWSER_MODEL ?? MODEL_FAST;
 const PINCHTAB_BASE = "http://127.0.0.1:9867";
 
 function pinchtabHeaders(): Record<string, string> {
