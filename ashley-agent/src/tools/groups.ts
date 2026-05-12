@@ -107,6 +107,8 @@ export const TOOL_GROUP_DESCRIPTIONS: Record<string, string> = {
 
 export const CORE_TOOLS = new Set([
 	"load_tool_group",
+	"eject_tool_group",
+	"consult_tool_manager",
 	"get_date_time",
 	"get_weather",
 	"get_active_app",
@@ -128,6 +130,13 @@ export function toolGroupCatalog() {
 export function toolNamesForGroup(groupName: string): string[] {
 	return TOOL_GROUPS[groupName] ?? [];
 }
+
+/** Reverse map: which group does a given tool belong to? */
+export const TOOL_TO_GROUP: Map<string, string> = new Map(
+	Object.entries(TOOL_GROUPS).flatMap(([group, tools]) =>
+		tools.map((t) => [t, group] as const),
+	),
+);
 
 export function registerToolGroupLoader(registry: ToolRegistry): void {
 	registry.register({
@@ -172,6 +181,43 @@ export function registerToolGroupLoader(registry: ToolRegistry): void {
 				description: TOOL_GROUP_DESCRIPTIONS[groupName] ?? "",
 				tools,
 				message: `Tool group "${groupName}" is now available for this turn.`,
+			};
+		},
+	});
+
+	registry.register({
+		name: "eject_tool_group",
+		description:
+			"Unload a previously loaded tool group to shrink the context window. " +
+			"Call this when you are DONE with a group's tools so the next turn stays lean. " +
+			`Ejectable groups: ${Object.keys(TOOL_GROUPS).join(", ")}.`,
+		input_schema: {
+			type: "object",
+			properties: {
+				group_name: {
+					type: "string",
+					description: "Tool group to unload.",
+					enum: Object.keys(TOOL_GROUPS),
+				},
+			},
+			required: ["group_name"],
+		},
+		requiresApproval: false,
+		mode: "live",
+		isProposed: false,
+		execute: async (input) => {
+			const groupName = String(input.group_name ?? "");
+			const tools = toolNamesForGroup(groupName);
+			if (tools.length === 0) {
+				return {
+					error: `Unknown tool group "${groupName}".`,
+					groups: toolGroupCatalog(),
+				};
+			}
+			return {
+				group: groupName,
+				ejected: tools,
+				message: `Tool group "${groupName}" removed from active set.`,
 			};
 		},
 	});

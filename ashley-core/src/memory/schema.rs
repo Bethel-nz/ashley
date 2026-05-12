@@ -89,6 +89,16 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 tool:       String! @unique @indexed
                 value_json: String!
             }
+
+            define collection plan_cases if not exists {
+                goal:          String! @indexed
+                goal_embedding: String!
+                steps_json:    String!
+                success_count: Int!
+                fail_count:    Int!
+                created_at:    String! @indexed
+                last_used:     String!
+            }
         }
     "#
         .to_string(),

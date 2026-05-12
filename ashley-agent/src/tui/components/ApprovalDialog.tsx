@@ -27,14 +27,14 @@ export function ApprovalDialog() {
 				padding={1}
 				gap={1}
 				position="absolute"
-				bottom={4}
-				left="10%"
-				right="35%"
+				top="35%"
+				left="20%"
+				right="20%"
 				backgroundColor="#000000"
 			>
 				<box flexDirection="row" gap={1} alignItems="center">
 					<text color="#FFFFFF">
-						<b>{"APPROVAL REQUIRED"}</b>
+						<strong>{"APPROVAL REQUIRED"}</strong>
 					</text>
 					<text color="#737373" attributes={TextAttributes.DIM}>
 						{state.pendingApproval?.name}
@@ -49,7 +49,7 @@ export function ApprovalDialog() {
 							{([key, value]) => (
 								<box flexDirection="row" gap={1}>
 									<text color="#737373" attributes={TextAttributes.DIM}>{key}:</text>
-									<text color="#FFFFFF" wrap>
+									<text color="#FFFFFF" wrap="wrap">
 										{JSON.stringify(value).slice(0, 100)}
 									</text>
 								</box>
@@ -59,12 +59,26 @@ export function ApprovalDialog() {
 				</Show>
 
 				<box flexDirection="row" gap={2} marginTop={1}>
-					<box flexDirection="row" gap={1}>
-						<text color="#FFFFFF"><b>{"[Y]"}</b></text>
+					<box
+						focusable
+						flexDirection="row"
+						gap={1}
+						paddingX={1}
+						backgroundColor="#202020"
+						onMouseDown={() => actions.resolveApproval(true)}
+					>
+						<text color="#FFFFFF"><strong>{"[Y]"}</strong></text>
 						<text color="#FFFFFF">{"Approve"}</text>
 					</box>
-					<box flexDirection="row" gap={1}>
-						<text color="#FFFFFF"><b>{"[N]"}</b></text>
+					<box
+						focusable
+						flexDirection="row"
+						gap={1}
+						paddingX={1}
+						backgroundColor="#202020"
+						onMouseDown={() => actions.resolveApproval(false)}
+					>
+						<text color="#FFFFFF"><strong>{"[N]"}</strong></text>
 						<text color="#FFFFFF">{"Deny"}</text>
 					</box>
 				</box>

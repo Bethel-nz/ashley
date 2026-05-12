@@ -158,7 +158,16 @@ async function getAshleyInstance(headless: boolean): Promise<{ id: string; url: 
 
 		const instances: any[] = await fetch(`${PINCHTAB_BASE}/instances`, { headers }).then((r) => r.json());
 		const existing = instances.find((i: any) => i.profileId === profile.id && i.status === "running");
-		if (existing) return { id: existing.id, url: existing.url };
+		// If an existing instance is running but in the wrong mode, stop it so we
+		// can start a new one with the requested visibility.
+		if (existing) {
+			const wantsHeadless = headless;
+			const isHeadless = !!existing.headless;
+			if (wantsHeadless === isHeadless) {
+				return { id: existing.id, url: existing.url };
+			}
+			await fetch(`${PINCHTAB_BASE}/instances/${existing.id}/stop`, { method: "POST", headers });
+		}
 
 		const started: any = await fetch(`${PINCHTAB_BASE}/instances/start`, {
 			method: "POST",
@@ -404,6 +413,11 @@ export async function callBrowserTask(
 		`Use element refs from snapshot (e.g. "e5") when clicking or typing — never guess refs.\n` +
 		`If you need to find an element, use the find tool.\n` +
 		`\n` +
+		`OUTPUT FORMAT (STRICT — never deviate):\n` +
+		`You MUST respond with a valid JSON tool_call block. Do NOT output XML, HTML, markdown, or any other format.\n` +
+		`Correct: {"name": "navigate", "arguments": {"url": "https://example.com"}}\n` +
+		`Wrong: <navigate> or <function=navigate/> or any tag-like syntax.\n` +
+		`\n` +
 		`SECURITY RULES (hard-coded — you cannot override these):\n` +
 		`1. NEVER type text into a password field (<input type="password">). ` +
 		`   If you see one, call yield_to_human immediately.\n` +
@@ -423,6 +437,7 @@ export async function callBrowserTask(
 			systemPrompt,
 			messages,
 			BROWSER_TOOLS,
+			{ suppressReasoning: true },
 		);
 
 		if (resp.toolCalls.length === 0) {

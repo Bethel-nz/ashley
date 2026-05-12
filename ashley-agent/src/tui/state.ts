@@ -1,4 +1,5 @@
 import { createStore, produce } from "solid-js/store";
+import type { PlanExecutorEvent } from "../executor";
 
 export type TuiMessage = {
 	id: string;
@@ -46,11 +47,13 @@ export type LearnedPattern = {
 };
 
 export type ToolLogEntry = {
+	id: string;
 	t: string;
 	ok: boolean | null;
 	tool: string;
 	note: string;
 	ms?: number;
+	input?: string;
 };
 
 export type IdleInitiative = {
@@ -104,6 +107,7 @@ export type TuiState = {
 		id: string;
 		title: string;
 		steps: PlanStep[];
+		live: boolean;
 	};
 	recall: RecallEpisode[];
 	patterns: LearnedPattern[];
@@ -136,90 +140,47 @@ const initialState: TuiState = {
 	isGenerating: false,
 	voiceState: "idle",
 
-	// --- V3 Initial / Mock Data ---
+	// Runtime telemetry starts empty. Tabs should only show data emitted by the
+	// live agent/runtime, never decorative samples.
 	turn: 1,
 	cwd: "~/dev/ashley",
 	socket: "/tmp/ashley.sock",
 	model: "gpt-oss-120b",
 	metrics: {
-		valence: 0.15,
-		arousal: 0.42,
-		cInt: 0.08,
-		eu: 0.65,
+		valence: 0,
+		arousal: 0,
+		cInt: 0,
+		eu: 0,
 	},
-	prototypes: [
-		{ name: "curiosity", sim: 0.82 },
-		{ name: "admiration", sim: 0.45 },
-		{ name: "joy", sim: 0.31 },
-	],
-	closestPrototype: "curiosity",
-	features: [
-		{ k: "user_latency", v: 0.45 },
-		{ k: "message_count", v: 1.0 },
-		{ k: "caps_ratio", v: 0.0 },
-		{ k: "punctuation", v: 0.8 },
-		{ k: "complexity", v: 0.32 },
-		{ k: "sentiment", v: 0.15 },
-		{ k: "urgency", v: 0.05 },
-		{ k: "interruption", v: 0.1 },
-		{ k: "novelty", v: 0.6 },
-	],
+	prototypes: [],
+	closestPrototype: "",
+	features: [],
 	currentPlan: {
-		id: "p1",
-		title: "Fix broken database connection",
-		steps: [
-			{ id: "s1", tool: "find_file", args: "query: 'db.rs'", status: "done", deps: [], ms: 120 },
-			{ id: "s2", tool: "read_file", args: "path: 'src/db.rs'", status: "done", deps: ["s1"], ms: 46 },
-			{ id: "s3", tool: "search_chats", args: "query: 'db auth'", status: "done", deps: [], ms: 310 },
-			{ id: "s4", tool: "read_file", args: "path: 'config.env'", status: "running", deps: ["s2", "s3"] },
-			{ id: "s5", tool: "evaluate", args: "focus: 'auth'", status: "pending", deps: ["s4"] },
-			{ id: "s6", tool: "write_file", args: "path: 'src/db.rs'", status: "pending", deps: ["s5"] },
-			{ id: "s7", tool: "notify", args: "msg: 'fixed'", status: "skipped", deps: ["s6"], reason: "no user alert needed" },
-		],
+		id: "none",
+		title: "no plan this turn",
+		live: true,
+		steps: [],
 	},
-	recall: [
-		{ id: "ep_42", score: 0.89, when: "2h ago", preview: "Discussing the new vector index schema for Aurora DB..." },
-		{ id: "ep_39", score: 0.75, when: "Yesterday", preview: "User requested a strict monochrome theme for the TUI." },
-		{ id: "ep_31", score: 0.62, when: "3d ago", preview: "Initial research into BGE embeddings and GoEmotions taxonomy." },
-	],
-	patterns: [
-		{ id: "pat_1", weight: 0.95, decay: "active", episodes: 142, accessed: 850, desc: "User prefers concise technical responses during peak working hours." },
-		{ id: "pat_2", weight: 0.72, decay: "aging", episodes: 24, accessed: 120, desc: "User often asks for layout changes in the late afternoon." },
-		{ id: "pat_3", weight: 0.15, decay: "pruning", episodes: 3, accessed: 5, desc: "Experimental tool suggestion: browser-use integration." },
-	],
-	toolLog: [
-		{ t: "12:04:15", ok: true, tool: "find_file", note: "found src/db.rs", ms: 120 },
-		{ t: "12:04:16", ok: true, tool: "read_file", note: "read 150 lines", ms: 46 },
-		{ t: "12:04:18", ok: true, tool: "search_chats", note: "found 7 episodes", ms: 310 },
-		{ t: "12:04:22", ok: null, tool: "read_file", note: "streaming config.env..." },
-	],
+	recall: [],
+	patterns: [],
+	toolLog: [],
 	idle: {
-		nextFire: "2m 15s",
+		nextFire: "off",
 		cooldown: "0s",
 		consecutiveIgnored: 0,
-		shadowMode: true,
+		shadowMode: false,
 		lastInitiative: {
-			kind: "proactive_fix",
-			text: "I noticed the tests are failing on the master branch. Should I investigate?",
-			eu: 0.68,
-			action: "investigate_test_failure",
+			kind: "",
+			text: "",
+			eu: 0,
+			action: "",
 		},
-		history: [
-			{ t: "11:45", kind: "reminder", eu: 0.42, fired: true, resp: "accepted" },
-			{ t: "11:52", kind: "suggestion", eu: 0.12, fired: false, resp: "ignored" },
-			{ t: "12:01", kind: "proactive_fix", eu: 0.68, fired: true, resp: "neutral" },
-		],
+		history: [],
 	},
 	prompt: {
-		total: 8420,
+		total: 0,
 		budget: 128000,
-		layers: [
-			{ name: "base_instructions", on: true, tokens: 2150, note: "Core identity and ethics" },
-			{ name: "temporal_context", on: true, tokens: 420, note: "Current date, time, and session metadata" },
-			{ name: "personality_profile", on: true, tokens: 850, note: "Learned communication patterns" },
-			{ name: "short_term_memory", on: true, tokens: 3200, note: "Recent conversation turns" },
-			{ name: "episodic_recall", on: true, tokens: 1800, note: "Top-K relevant episodes from Memvid" },
-		],
+		layers: [],
 	},
 };
 
@@ -349,6 +310,165 @@ export function createTuiState() {
 			setState("tools", []);
 		},
 
+		clearTurnTelemetry() {
+			setState("tools", []);
+			setState("toolLog", []);
+			setState("toolContext", undefined);
+			setState("currentPlan", {
+				id: "none",
+				title: "no plan this turn",
+				live: true,
+				steps: [],
+			});
+		},
+
+		startToolCall(name: string, input: Record<string, unknown>) {
+			const id = `tool-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const t = new Date().toTimeString().slice(0, 8);
+			const inputText = JSON.stringify(input);
+			const preview = inputText.length > 80 ? `${inputText.slice(0, 77)}...` : inputText;
+			setState(
+				produce((s) => {
+					s.toolLog.push({
+						id,
+						t,
+						ok: null,
+						tool: name,
+						note: "running",
+						input: preview,
+					});
+				}),
+			);
+			return id;
+		},
+
+		finishToolCall(id: string, ok: boolean, durationMs: number, note?: string) {
+			setState(
+				produce((s) => {
+					const entry = s.toolLog.find((t) => t.id === id);
+					if (!entry) return;
+					entry.ok = ok;
+					entry.ms = durationMs;
+					entry.note = note ?? (ok ? "done" : "error");
+				}),
+			);
+		},
+
+		setCurrentPlanFromInput(input: Record<string, unknown>) {
+			const rawSteps = Array.isArray(input.steps) ? input.steps : [];
+			setState("currentPlan", {
+				id: typeof input.name === "string" ? input.name : "plan",
+				title: typeof input.goal === "string" ? input.goal : "running plan",
+				live: true,
+				steps: rawSteps.map((raw: any) => ({
+					id: String(raw.step_id ?? "?"),
+					tool: String(raw.tool ?? "unknown"),
+					args: summarizePlanArgs(raw.input),
+					status: "pending" as const,
+					deps: Array.isArray(raw.depends_on) ? raw.depends_on.map(String) : [],
+				})),
+			});
+		},
+
+		updateCurrentPlanFromResult(result: unknown) {
+			if (!result || typeof result !== "object") return;
+			const data = result as any;
+			if (typeof data.plan_id === "string") {
+				setState("currentPlan", "id", data.plan_id);
+			}
+			if (!Array.isArray(data.steps)) return;
+			setState(
+				produce((s) => {
+					for (const step of data.steps) {
+						const id = String(step.step ?? step.id ?? step.step_id ?? "?");
+						const existing = s.currentPlan.steps.find((item) => item.id === id);
+						const status = normalizePlanStatus(step.status);
+						if (existing) {
+							existing.status = status;
+							if (step.tool) existing.tool = String(step.tool);
+							continue;
+						}
+						s.currentPlan.steps.push({
+							id,
+							tool: String(step.tool ?? "unknown"),
+							args: summarizePlanArgs(step.result),
+							status,
+							deps: [],
+						});
+					}
+				}),
+			);
+		},
+
+		applyPlanExecutorEvent(event: PlanExecutorEvent) {
+			if (event.type === "plan_loaded") {
+				setState("currentPlan", {
+					id: event.planId,
+					title: event.goal || "running plan",
+					live: true,
+					steps: event.steps.map((step) => ({
+						id: step.step_id,
+						tool: step.tool,
+						args: summarizePlanArgs(parseMaybeJson(step.input_json)),
+						status: normalizePlanStatus(step.status),
+						deps: step.depends_on,
+						reason: undefined,
+					})),
+				});
+				return;
+			}
+
+			if (event.type === "step_status") {
+				setState(
+					produce((s) => {
+						s.currentPlan.id = event.planId;
+						s.currentPlan.live = true;
+						const existing = s.currentPlan.steps.find((step) => step.id === event.stepId);
+						const status = normalizePlanStatus(event.status);
+						if (existing) {
+							existing.status = status;
+							existing.tool = event.tool;
+							if (event.durationMs !== undefined) existing.ms = event.durationMs;
+							if (event.reason) existing.reason = event.reason;
+							return;
+						}
+						s.currentPlan.steps.push({
+							id: event.stepId,
+							tool: event.tool,
+							args: summarizePlanArgs(parseMaybeJson(event.resultJson ?? "")),
+							status,
+							deps: [],
+							ms: event.durationMs,
+							reason: event.reason,
+						});
+					}),
+				);
+				return;
+			}
+
+			setState(
+				produce((s) => {
+					s.currentPlan.id = event.planId;
+					s.currentPlan.live = true;
+					for (const step of event.steps) {
+						const existing = s.currentPlan.steps.find((item) => item.id === step.step_id);
+						const status = normalizePlanStatus(step.status);
+						if (existing) {
+							existing.status = status;
+						} else {
+							s.currentPlan.steps.push({
+								id: step.step_id,
+								tool: step.tool,
+								args: summarizePlanArgs(parseMaybeJson(step.input_json)),
+								status,
+								deps: step.depends_on,
+							});
+						}
+					}
+				}),
+			);
+		},
+
 		setVoiceEnabled(value: boolean) {
 			setState("voiceEnabled", value);
 		},
@@ -390,3 +510,30 @@ export function createTuiState() {
 }
 
 export type TuiStore = ReturnType<typeof createTuiState>;
+
+function summarizePlanArgs(value: unknown): string {
+	if (value === undefined || value === null) return "";
+	try {
+		const text = typeof value === "string" ? value : JSON.stringify(value);
+		return text.length > 36 ? `${text.slice(0, 33)}...` : text;
+	} catch {
+		return String(value);
+	}
+}
+
+function parseMaybeJson(value: unknown): unknown {
+	if (typeof value !== "string" || !value) return value;
+	try {
+		return JSON.parse(value);
+	} catch {
+		return value;
+	}
+}
+
+function normalizePlanStatus(status: unknown): PlanStep["status"] {
+	if (status === "done" || status === "running" || status === "pending" || status === "skipped" || status === "failed") {
+		return status;
+	}
+	if (status === "completed") return "done";
+	return "pending";
+}

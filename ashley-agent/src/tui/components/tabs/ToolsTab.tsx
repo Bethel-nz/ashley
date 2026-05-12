@@ -16,7 +16,7 @@ export function ToolsTab() {
 				<text color="#737373" attributes={TextAttributes.DIM}>{padR("time", 10)}</text>
 				<text color="#737373" attributes={TextAttributes.DIM}>{padR("ok", 4)}</text>
 				<text color="#737373" attributes={TextAttributes.DIM}>{padR("tool", 20)}</text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("detail", 32)}</text>
+				<text color="#737373" attributes={TextAttributes.DIM}>{padR("detail", 44)}</text>
 				<text color="#737373" attributes={TextAttributes.DIM}>{padL("ms", 8)}</text>
 			</box>
 
@@ -24,9 +24,9 @@ export function ToolsTab() {
 				{(t) => (
 					<box flexDirection="row" gap={1}>
 						<text color="#737373" attributes={TextAttributes.DIM}>{padR(t.t, 10)}</text>
-						<text color="#FFFFFF"><b>{padR(t.ok === true ? "✓" : t.ok === false ? "✗" : "·", 4)}</b></text>
+						<text color="#FFFFFF"><strong>{padR(t.ok === true ? "✓" : t.ok === false ? "✗" : "·", 4)}</strong></text>
 						<text color="#FFFFFF">{padR(t.tool, 20)}</text>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padR(t.note, 32)}</text>
+						<text color="#737373" attributes={TextAttributes.DIM}>{padR(t.note, 44)}</text>
 						<Show when={t.ms !== undefined} fallback={<text color="#FFFFFF" attributes={TextAttributes.BLINK}>{padL("█", 8)}</text>}>
 							<text color="#737373" attributes={TextAttributes.DIM}>{padL(`${t.ms}ms`, 8)}</text>
 						</Show>
@@ -34,20 +34,29 @@ export function ToolsTab() {
 				)}
 			</For>
 
+			<Show when={state.toolLog.length === 0}>
+				<box marginTop={1}>
+					<text color="#737373" attributes={TextAttributes.DIM}>
+						{"no tool calls this turn"}
+					</text>
+				</box>
+			</Show>
+
 			<box flexDirection="column" marginTop={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>{"tool manager — top recommendations for next call"}</text>
-				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><b>{"read_file"}</b></text>
-					<text color="#737373" attributes={TextAttributes.DIM}>{"success 142/142 · last used 0.04s ago"}</text>
-				</box>
-				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><b>{"evaluate_own_response"}</b></text>
-					<text color="#737373" attributes={TextAttributes.DIM}>{"required after plan_and_run"}</text>
-				</box>
-				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><b>{"run_extension"}</b></text>
-					<text color="#737373" attributes={TextAttributes.DIM}>{"capability: csv_reader (n/a here)"}</text>
-				</box>
+				<text color="#737373" attributes={TextAttributes.DIM}>{"active tool context"}</text>
+				<Show
+					when={state.toolContext}
+					fallback={<text color="#737373" attributes={TextAttributes.DIM}>{"core tools only"}</text>}
+				>
+					<box flexDirection="column">
+						<text color="#FFFFFF">
+							<strong>{state.toolContext?.source}</strong>
+						</text>
+						<text color="#737373" attributes={TextAttributes.DIM} wrap="wrap">
+							{state.toolContext?.loaded.join(", ") || "no new tools loaded"}
+						</text>
+					</box>
+				</Show>
 			</box>
 		</box>
 	);

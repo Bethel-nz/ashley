@@ -20,6 +20,7 @@ import { callProviderWithModel } from "./provider";
 import {
 	CORE_TOOLS,
 	TOOL_GROUPS,
+	TOOL_TO_GROUP,
 	toolNamesForGroup,
 } from "./tools/groups";
 import type { ApprovalFn, ToolRegistry, OpenAITool } from "./tools/registry";
@@ -57,7 +58,24 @@ const TOOL_GROUP_PATTERNS: Array<[keyof typeof TOOL_GROUPS, RegExp]> = [
 
 const TOOL_LOADING_DIRECTIVE =
 	"[SYSTEM: tool_loading]\n" +
-	"Only core tools are visible at first. If the request needs more capability, call load_tool_group with the smallest matching group. Do not guess that a tool is unavailable before loading the relevant group.";
+	"Only core tools are visible at first. If the request needs more capability, call load_tool_group with the smallest matching group. Do not guess that a tool is unavailable before loading the relevant group.\n" +
+	"Note: loaded groups are automatically unloaded after each tool-use step. If you need the same group again, simply call load_tool_group a second time.";
+
+const TRIVIAL_PATTERNS: RegExp[] = [
+	/^(hi|hey|hello|yo|sup|hiya|howdy)[\s!.,]*$/i,
+	/^(hi|hey|hello)\s+(ash(ley)?|babe|girl|love)[\s!.,]*$/i,
+	/^(thanks?|thank\s*you|ty|tysm)[\s!.,]*$/i,
+	/^(ok|okay|kk|cool|nice|got\s*it|gotcha|cheers)[\s!.,]*$/i,
+	/^(bye|gn|gm|good\s*(night|morning|evening))[\s!.,]*$/i,
+	/^(yes|yeah|yep|yup|y|sure|no|nope|nah|n|maybe)[\s!.,]*$/i,
+	/^(lol|lmao|haha|hahaha|same|right|true|fr|word)[\s!.,]*$/i,
+];
+
+function isTrivialConversational(msg: string): boolean {
+	const t = msg.trim();
+	if (t.length === 0 || t.length > 30) return false;
+	return TRIVIAL_PATTERNS.some((p) => p.test(t));
+}
 
 function selectInitialToolNames(userMessage: string): Set<string> {
 	const names = new Set(CORE_TOOLS);
@@ -288,7 +306,11 @@ export class AgentLoop {
 			})
 			.catch(() => null);
 		if (seedResp?.ok && seedResp.data) {
-			this.window = seedResp.data.flatMap((t) => [
+			// ashley-core's fetch_recent_turns has been seen to ignore `n` and
+			// return everything (saw 72 turns when we asked for 5 → ~100k input
+			// tokens per LLM call, 84¢ per session). Hard-cap on receive.
+			const capped = seedResp.data.slice(-LOOP_WINDOW_SIZE);
+			this.window = capped.flatMap((t) => [
 				{ role: "user", content: t.user_msg },
 				{ role: "assistant", content: t.ashley_msg },
 			]);
@@ -317,25 +339,38 @@ export class AgentLoop {
 			this.opts;
 		const g = getGuardrails();
 
-		// Reset reflective divergence counter for this turn
 		this.reflective.newTurn();
 
-		// 1. WAKE — recall episodic context + core profile in parallel.
-		//    Recall is semantic (query-dependent); profile is key-based (always complete).
+		// Trivial conversational inputs ("hi", "thanks", "ok") get a stripped
+		// pipeline: no recall, no agenda, no personality, no tools, tiny window.
+		// Full WAKE on a greeting is what causes context bleed → speculative
+		// tool use ("user said hi but recent context is db.rs, let me check").
+		const isTrivial =
+			!opts.synthetic &&
+			opts.initiator !== "idle" &&
+			isTrivialConversational(userMessage);
+		if (isTrivial) dbg("fast_path:trivial", { msg: userMessage });
+
 		const [recallResp, profileResp, agendaResp, personalityResp] =
 			await Promise.all([
-				bridge.send<{ facts: any[]; episodes: any[] }>({
-					op: "recall",
-					query: userMessage,
-					top_k: 8,
-				}),
+				isTrivial
+					? Promise.resolve({ ok: true, data: { facts: [], episodes: [] } } as any)
+					: bridge.send<{ facts: any[]; episodes: any[] }>({
+							op: "recall",
+							query: userMessage,
+							top_k: 8,
+						}),
 				bridge.send<Array<{ key: string; value: unknown }>>({
 					op: "get_core_profile",
 				}),
-				bridge.send<any[]>({ op: "get_agenda" }),
-				bridge.send<
-					Array<{ trait: string; observation: string; confidence: string }>
-				>({ op: "get_personality_profile" }),
+				isTrivial
+					? Promise.resolve({ ok: true, data: [] } as any)
+					: bridge.send<any[]>({ op: "get_agenda" }),
+				isTrivial
+					? Promise.resolve({ ok: true, data: [] } as any)
+					: bridge.send<
+							Array<{ trait: string; observation: string; confidence: string }>
+						>({ op: "get_personality_profile" }),
 			]);
 		const recall = recallResp.data ?? { facts: [], episodes: [] };
 		if (agendaResp.ok && agendaResp.data) {
@@ -364,8 +399,12 @@ export class AgentLoop {
 			personalityBlock,
 			memoryBlock,
 		);
+		// Trivial inputs see only the last 6 turns (3 user/assistant pairs).
+		// 72 turns of recent db.rs context is what makes "hi" look like "continue
+		// the db.rs thread" to the model.
+		const windowToUse = isTrivial ? this.window.slice(-6) : this.window;
 		const messages: any[] = [
-			...this.window.map((m) => ({
+			...windowToUse.map((m) => ({
 				role: m.role,
 				content: m.content,
 				...(m.tool_calls ? { tool_calls: m.tool_calls } : {}),
@@ -401,7 +440,12 @@ export class AgentLoop {
 		// DYNAMIC TOOL LOADING: start with core tools plus cheap keyword-selected
 		// groups. If the visible tools do not fit, Ashley asks consult_tool_manager
 		// and the recommended tools are injected for the next ReAct step.
-		this._dynamicToolNames = selectInitialToolNames(userMessage);
+		// Empty tool set for trivial inputs — the model literally cannot call
+		// load_tool_group / consult_tool_manager / etc., so it's forced to
+		// generate a conversational reply instead of speculating about tasks.
+		this._dynamicToolNames = isTrivial
+			? new Set<string>()
+			: selectInitialToolNames(userMessage);
 		if (this._consecutiveFreeformTurns >= 2) {
 			addToolNames(this._dynamicToolNames, FALLBACK_TOOLS);
 		}
@@ -586,6 +630,21 @@ export class AgentLoop {
 						active: Array.from(this._dynamicToolNames),
 					});
 				}
+				if (name === "eject_tool_group" && output && typeof output === "object") {
+					const ejected = (output as any).ejected as string[] | undefined;
+					if (ejected) {
+						for (const tool of ejected) {
+							this._dynamicToolNames.delete(tool);
+						}
+						tools = buildToolList();
+						this.emitToolContext("eject_tool_group", ejected);
+						dbg("dynamic:tool_group_ejected", {
+							group: (output as any).group,
+							ejected,
+							active: Array.from(this._dynamicToolNames),
+						});
+					}
+				}
 
 				messages.push({
 					role: "tool",
@@ -616,6 +675,33 @@ export class AgentLoop {
 						return "";
 					}
 				}
+			}
+
+			// AUTO-EJECT: unload groups whose tools were actually used this iteration.
+			// Meta tools (load_tool_group, consult_tool_manager) do NOT trigger eject.
+			const groupsUsed = new Set<string>();
+			for (const { name } of settled) {
+				const group = TOOL_TO_GROUP.get(name);
+				if (group && !CORE_TOOLS.has(name)) {
+					groupsUsed.add(group);
+				}
+			}
+			const ejectedAuto: string[] = [];
+			for (const group of groupsUsed) {
+				for (const tool of toolNamesForGroup(group)) {
+					if (this._dynamicToolNames.delete(tool)) {
+						ejectedAuto.push(tool);
+					}
+				}
+			}
+			if (ejectedAuto.length > 0) {
+				tools = buildToolList();
+				this.emitToolContext("auto_eject", ejectedAuto);
+				dbg("dynamic:auto_ejected", {
+					groups: [...groupsUsed],
+					ejected: ejectedAuto,
+					active: Array.from(this._dynamicToolNames),
+				});
 			}
 
 			// Silent — no onToken. Only the final post-loop response is shown.

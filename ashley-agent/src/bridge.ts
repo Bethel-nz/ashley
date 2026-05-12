@@ -18,6 +18,10 @@ export interface PushEvent {
 type PushHandler = (event: PushEvent) => void;
 
 type PendingEntry = {
+	id: number;
+	op: string;
+	startedAt: number;
+	requestPreview: string;
 	resolve: (v: BridgeResponse<any>) => void;
 	reject: (e: Error) => void;
 	timer: ReturnType<typeof setTimeout>;
@@ -29,6 +33,7 @@ export class AshleyBridge {
 	// FIFO queue — requests are always sequential in a REPL, no need for _seq routing
 	private queue: PendingEntry[] = [];
 	private pushHandlers: PushHandler[] = [];
+	private requestId = 0;
 
 	constructor(private readonly socketPath: string) {}
 
@@ -42,9 +47,11 @@ export class AshleyBridge {
 				},
 				error(_socket, err) {
 					console.error("bridge socket error:", err);
+					self.rejectAllPending(`bridge socket error: ${err?.message ?? String(err)}`);
 				},
 				close(_socket) {
 					self.socket = null;
+					self.rejectAllPending("bridge socket closed");
 				},
 			},
 		});
@@ -70,19 +77,48 @@ export class AshleyBridge {
 	}
 
 	private async sendInner<T = unknown>(request: object): Promise<BridgeResponse<T>> {
+		const op = (request as { op?: string }).op ?? "unknown";
 		const payload = Buffer.from(encode(request));
 		const lenBuf = Buffer.allocUnsafe(4);
 		lenBuf.writeUInt32BE(payload.length, 0);
-		this.socket!.write(Buffer.concat([lenBuf, payload]));
+		const frame = Buffer.concat([lenBuf, payload]);
 
 		return new Promise((resolve, reject) => {
+			const id = ++this.requestId;
+			const startedAt = Date.now();
+			const requestPreview = previewRequest(request);
 			const timer = setTimeout(() => {
 				const idx = this.queue.findIndex((e) => e.timer === timer);
-				if (idx !== -1) this.queue.splice(idx, 1);
-				reject(new Error("bridge request timed out after 60s"));
+				const pending = idx !== -1 ? this.queue.splice(idx, 1)[0] : undefined;
+				console.error("[bridge:timeout]", {
+					id,
+					op,
+					elapsedMs: Date.now() - startedAt,
+					queueDepth: this.queue.length,
+					request: pending?.requestPreview ?? requestPreview,
+				});
+				reject(new Error(`bridge request timed out after 60s: ${op}#${id}`));
 			}, 60_000);
 
-			this.queue.push({ resolve, reject, timer });
+			const entry: PendingEntry = {
+				id,
+				op,
+				startedAt,
+				requestPreview,
+				resolve,
+				reject,
+				timer,
+			};
+			this.queue.push(entry);
+
+			try {
+				this.socket!.write(frame);
+			} catch (e: any) {
+				const idx = this.queue.indexOf(entry);
+				if (idx !== -1) this.queue.splice(idx, 1);
+				clearTimeout(timer);
+				reject(e instanceof Error ? e : new Error(String(e)));
+			}
 		});
 	}
 
@@ -122,7 +158,46 @@ export class AshleyBridge {
 			}
 
 			clearTimeout(pending.timer);
+			const elapsedMs = Date.now() - pending.startedAt;
+			if (elapsedMs > 5_000) {
+				console.error("[bridge:slow_response]", {
+					id: pending.id,
+					op: pending.op,
+					elapsedMs,
+					request: pending.requestPreview,
+				});
+			}
 			pending.resolve(msg as BridgeResponse<unknown>);
 		}
 	}
+
+	private rejectAllPending(reason: string) {
+		const pending = this.queue.splice(0);
+		for (const entry of pending) {
+			clearTimeout(entry.timer);
+			entry.reject(new Error(`${reason}: ${entry.op}#${entry.id}`));
+		}
+	}
+}
+
+function previewRequest(request: object): string {
+	try {
+		return JSON.stringify(redactSecrets(request)).slice(0, 700);
+	} catch {
+		return String(request).slice(0, 700);
+	}
+}
+
+function redactSecrets(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(redactSecrets);
+	if (!value || typeof value !== "object") return value;
+	const output: Record<string, unknown> = {};
+	for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+		if (/api[_-]?key|token|password|secret/i.test(key)) {
+			output[key] = "[redacted]";
+		} else {
+			output[key] = redactSecrets(raw);
+		}
+	}
+	return output;
 }

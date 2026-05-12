@@ -5,6 +5,7 @@ pub mod goals;
 pub mod memvid;
 pub mod people;
 pub mod personality;
+pub mod plan_cases;
 pub mod plans;
 pub mod proposed_tools;
 pub mod recall;

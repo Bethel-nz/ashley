@@ -848,6 +848,63 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::StorePlanCase {
+            goal,
+            goal_embedding,
+            steps_json,
+            success_count,
+            fail_count,
+        } => {
+            crate::dbg!("store_plan_case", "goal={:?}", goal);
+            match crate::memory::plan_cases::store_plan_case(
+                &state.db,
+                &goal,
+                &goal_embedding,
+                &steps_json,
+                success_count.unwrap_or(1),
+                fail_count.unwrap_or(0),
+            )
+            .await
+            {
+                Ok(sid) => Response::ok(serde_json::json!({ "sid": sid })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::RetrievePlanCase {
+            goal_embedding,
+            threshold,
+        } => {
+            crate::dbg!("retrieve_plan_case", "threshold={:?}", threshold);
+            let threshold = threshold.unwrap_or(0.85);
+            match crate::memory::plan_cases::retrieve_similar_case(
+                &state.db,
+                &goal_embedding,
+                threshold,
+            )
+            .await
+            {
+                Ok(Some(case)) => Response::json(case),
+                Ok(None) => Response::ok(serde_json::json!({ "found": false })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpdatePlanCaseOutcome { case_sid, success } => {
+            crate::dbg!(
+                "update_plan_case_outcome",
+                "sid={:?} success={}",
+                case_sid,
+                success
+            );
+            match crate::memory::plan_cases::update_case_outcome(&state.db, &case_sid, success)
+                .await
+            {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
         Request::ObservePersonality {
             trait_name,
             observation,

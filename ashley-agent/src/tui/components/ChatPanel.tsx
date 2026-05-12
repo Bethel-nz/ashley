@@ -3,39 +3,44 @@ import { TextAttributes } from "@opentui/core";
 import { useTimeline } from "@opentui/solid";
 import { useTui } from "../context";
 
-function InlineShimmer(props: { text: string }) {
-	const [opacity, setOpacity] = createSignal(1);
+function AshleyLabel(props: { active?: boolean }) {
+	const [phase, setPhase] = createSignal(1);
 	const timeline = useTimeline({
-		duration: 1000,
+		duration: 1200,
 		loop: true,
 		autoplay: true,
 	});
 
 	onMount(() => {
 		timeline.add(
-			{ opacity: 1 },
+			{ phase: 1 },
 			{
-				opacity: 0.3,
-				duration: 500,
+				phase: 0,
+				duration: 600,
 				ease: "easeInOutQuad",
-				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
-			}
+				onUpdate: (anim) => setPhase(anim.targets[0].phase),
+			},
 		);
 		timeline.add(
-			{ opacity: 0.3 },
+			{ phase: 0 },
 			{
-				opacity: 1,
-				duration: 500,
+				phase: 1,
+				duration: 600,
 				ease: "easeInOutQuad",
-				onUpdate: (anim) => setOpacity(anim.targets[0].opacity),
+				onUpdate: (anim) => setPhase(anim.targets[0].phase),
 			},
-			500
+			600,
 		);
 	});
 
+	const color = () => {
+		if (!props.active) return "#FFFFFF";
+		return phase() > 0.55 ? "#FFFFFF" : "#A3A3A3";
+	};
+
 	return (
-		<text color="#FFFFFF" style={{ opacity: opacity() }}>
-			<b>{props.text}</b>
+		<text color={color()}>
+			<strong>{"· A.S.H.L.E.Y"}</strong>
 		</text>
 	);
 }
@@ -44,28 +49,35 @@ export function ChatPanel() {
 	const { state } = useTui();
 
 	return (
-		<box
+		<scrollbox
 			flexDirection="column"
+			width="100%"
+			flexBasis="0"
 			flexGrow={1}
-			paddingX={2}
-			paddingY={1}
-			overflow="scroll"
+			minHeight={0}
+			stickyScroll
+			stickyStart="bottom"
+			viewportCulling={false}
 			gap={0}
 			backgroundColor="#000000"
+			rootOptions={{ backgroundColor: "#000000" }}
+			wrapperOptions={{ backgroundColor: "#000000" }}
+			viewportOptions={{ backgroundColor: "#000000" }}
+			contentOptions={{ backgroundColor: "#000000" }}
 		>
-			<box marginBottom={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>
-					{`connected to ${state.socket} · type / for commands, ctrl-<letter> for tabs`}
-				</text>
-			</box>
-
+			<box height={1} />
 			<For each={state.messages}>
 				{(msg) => (
-					<box flexDirection="column" gap={0} marginBottom={msg.role === "assistant" ? 1 : 0}>
+					<box
+						flexDirection="column"
+						gap={0}
+						marginBottom={msg.role === "assistant" ? 1 : 0}
+						paddingX={3}
+					>
 						<Show when={msg.role === "system"}>
 							<box justifyContent="center" paddingY={0}>
 								<text color="#737373" attributes={TextAttributes.DIM}>
-									<i>{`— ${msg.content} —`}</i>
+									<em>{`— ${msg.content} —`}</em>
 								</text>
 							</box>
 						</Show>
@@ -83,16 +95,14 @@ export function ChatPanel() {
 						</Show>
 
 						<Show when={msg.role === "assistant"}>
-							<box flexDirection="column" gap={0} paddingRight={4}>
+							<box flexDirection="column" width="100%" gap={0} paddingRight={4}>
 								<box flexDirection="row" gap={1}>
-									<text color="#FFFFFF">
-										<b>{"· ashley"}</b>
-									</text>
+									<AshleyLabel active={state.isGenerating} />
 								</box>
 								<For each={msg.content.split("\n")}>
 									{(line) => (
-										<box paddingLeft={2}>
-											<text color="#FFFFFF" wrap>
+										<box paddingLeft={2} width="100%">
+											<text color="#FFFFFF" wrap="wrap">
 												{line || " "}
 											</text>
 										</box>
@@ -102,11 +112,11 @@ export function ChatPanel() {
 						</Show>
 
 						<Show when={msg.role === "user"}>
-							<box flexDirection="row" gap={1}>
+							<box flexDirection="row" width="100%" gap={1}>
 								<text color="#FFFFFF">
-									<b>{"❯ "}</b>
+									<strong>{"❯ "}</strong>
 								</text>
-								<text color="#FFFFFF" wrap>
+								<text color="#FFFFFF" wrap="wrap">
 									{msg.content}
 								</text>
 							</box>
@@ -118,16 +128,16 @@ export function ChatPanel() {
 			<Show
 				when={
 					state.isGenerating &&
-					!state.messages.find((m) => m.role === "assistant" && m.content === "")
+					state.messages[state.messages.length - 1]?.role !== "assistant"
 				}
 			>
-				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF">
-						<b>{"· ashley"}</b>
+				<box flexDirection="row" gap={1} marginTop={1} paddingX={3}>
+					<AshleyLabel active />
+					<text color="#737373" attributes={TextAttributes.DIM}>
+						{"thinking"}
 					</text>
-					<InlineShimmer text="thinking..." />
 				</box>
 			</Show>
-		</box>
+		</scrollbox>
 	);
 }

@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "aurora-db"
-version = "0.6.2"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fba28909508cba9f62512970694f6e06cda8c5a760490a235492e8d340bf375a"
+checksum = "a0b9b5964a67479eea04c6132848ecc675a0c0973681faaf4fe90cbc0249aa04"
 dependencies = [
  "anyhow",
  "async-stream",

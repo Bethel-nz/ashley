@@ -23,6 +23,30 @@ export interface PlanResult {
 	steps: PlanStep[];
 }
 
+export type PlanExecutorEvent =
+	| {
+			type: "plan_loaded";
+			planId: string;
+			goal: string;
+			steps: PlanStep[];
+	  }
+	| {
+			type: "step_status";
+			planId: string;
+			stepId: string;
+			tool: string;
+			status: string;
+			resultJson?: string | null;
+			durationMs?: number;
+			reason?: string;
+	  }
+	| {
+			type: "plan_complete";
+			planId: string;
+			status: string;
+			steps: PlanStep[];
+	  };
+
 export interface ResumeOptions {
 	/** Reset failed steps to pending and retry them. Default: false. */
 	retryFailed?: boolean;
@@ -103,6 +127,7 @@ export class PlanExecutor {
 	constructor(
 		private bridge: AshleyBridge,
 		private registry: ToolRegistry,
+		private onEvent?: (event: PlanExecutorEvent) => void,
 	) {}
 
 	async resume(
@@ -154,6 +179,7 @@ export class PlanExecutor {
 			result_json: s.result_json ?? null,
 			constraints_json: s.constraints_json ?? null,
 		}));
+		this.onEvent?.({ type: "plan_loaded", planId, goal: planGoal, steps });
 
 		// Guard: reject oversized plans immediately
 		if (steps.length > g.maxPlanSteps) {
@@ -162,12 +188,19 @@ export class PlanExecutor {
 				id: planId,
 				status: "failed",
 			});
+			const failedSteps = steps.map((s) => ({
+				...s,
+				status: s.status === "pending" ? "failed" : s.status,
+			}));
+			this.onEvent?.({
+				type: "plan_complete",
+				planId,
+				status: "failed",
+				steps: failedSteps,
+			});
 			return {
 				status: "failed",
-				steps: steps.map((s) => ({
-					...s,
-					status: s.status === "pending" ? "failed" : s.status,
-				})),
+				steps: failedSteps,
 			};
 		}
 
@@ -197,6 +230,7 @@ export class PlanExecutor {
 					id: planId,
 					status: planStatus,
 				});
+				this.onEvent?.({ type: "plan_complete", planId, status: planStatus, steps });
 				return { status: planStatus, steps };
 			}
 
@@ -219,6 +253,14 @@ export class PlanExecutor {
 					plan_id: planId,
 					step_id: step.step_id,
 				});
+				this.onEvent?.({
+					type: "step_status",
+					planId,
+					stepId: step.step_id,
+					tool: step.tool,
+					status: "skipped",
+					reason: "unresolvable refs",
+				});
 				dbg(`plan:step_skipped ${step.step_id}`, { reason: "unresolvable refs", refs: unresolvable });
 				continue;
 			}
@@ -233,11 +275,19 @@ export class PlanExecutor {
 			});
 
 			dbg(`plan:step_start ${step.step_id}`, { tool: step.tool });
+			this.onEvent?.({
+				type: "step_status",
+				planId,
+				stepId: step.step_id,
+				tool: step.tool,
+				status: "running",
+			});
 
 			// Per-step retry loop with exponential backoff
 			let output: unknown;
 			let stepStatus = "failed";
 			let lastAttempt = 0;
+			const startedAt = Date.now();
 			for (let attempt = 0; attempt <= g.maxStepRetries; attempt++) {
 				lastAttempt = attempt;
 				if (attempt > 0) {
@@ -282,6 +332,15 @@ export class PlanExecutor {
 				status: stepStatus,
 				attempt: lastAttempt,
 			});
+			this.onEvent?.({
+				type: "step_status",
+				planId,
+				stepId: step.step_id,
+				tool: step.tool,
+				status: stepStatus,
+				resultJson,
+				durationMs: Date.now() - startedAt,
+			});
 
 			if (stepStatus === "failed") {
 				await this.bridge.send({
@@ -289,6 +348,7 @@ export class PlanExecutor {
 					id: planId,
 					status: "failed",
 				});
+				this.onEvent?.({ type: "plan_complete", planId, status: "failed", steps });
 				return { status: "failed", steps };
 			}
 
@@ -316,6 +376,7 @@ export class PlanExecutor {
 							status: "halted",
 						});
 						dbg("plan:halted", { plan_id: planId, reason: report.reason });
+						this.onEvent?.({ type: "plan_complete", planId, status: "halted", steps });
 						return { status: "halted", steps };
 					}
 				}
@@ -340,6 +401,14 @@ export class PlanExecutor {
 								op: "skip_plan_step",
 								plan_id: planId,
 								step_id: skipId,
+							});
+							this.onEvent?.({
+								type: "step_status",
+								planId,
+								stepId: skipId,
+								tool: target.tool,
+								status: "skipped",
+								reason: `constraint from ${step.step_id}`,
 							});
 							dbg(`plan:step_skipped ${skipId}`, {
 								reason: `constraint from ${step.step_id}`,
@@ -427,6 +496,7 @@ export class PlanExecutor {
             status: finalStatus,
             steps: steps.map((s) => ({ id: s.step_id, status: s.status })),
         });
+        this.onEvent?.({ type: "plan_complete", planId, status: finalStatus, steps });
         return { status: finalStatus, steps };
 	}
 }

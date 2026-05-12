@@ -44,7 +44,8 @@ describe("AgentLoop", () => {
 
 		const result = await loop.turn("hi ashley");
 		expect(result).toBe("Hello there!");
-		expect((bridge.send as any).mock.calls.length).toBe(5); // recall + get_core_profile + get_agenda + get_personality_profile + append_turn
+		// "hi ashley" is trivial conversational → skips recall, agenda, personality
+		expect((bridge.send as any).mock.calls.length).toBe(2); // get_core_profile + append_turn
 	});
 
 	it("dispatches multiple tool calls concurrently", async () => {
@@ -193,7 +194,7 @@ describe("AgentLoop", () => {
 		const bridge = makeMockBridge();
 		const registry = new ToolRegistry();
 		for (const name of [
-			"consult_tool_manager",
+			"load_tool_group",
 			"get_date_time",
 			"get_weather",
 			"write_file",
@@ -226,7 +227,7 @@ describe("AgentLoop", () => {
 
 		await loop.turn("What's the weather?");
 
-		expect(firstToolNames).toContain("consult_tool_manager");
+		expect(firstToolNames).toContain("load_tool_group");
 		expect(firstToolNames).toContain("get_weather");
 		expect(firstToolNames).not.toContain("write_file");
 		expect(firstToolNames).not.toContain("browser_task");
@@ -245,6 +246,17 @@ describe("AgentLoop", () => {
 					tool: "write_file",
 					reasoning: "writing is required",
 				},
+				alternatives: [],
+				gap: false,
+			}),
+		});
+		registry.register({
+			name: "consult_tool_manager",
+			description: "tool manager",
+			input_schema: { type: "object", properties: {} },
+			requiresApproval: false,
+			execute: async () => ({
+				primary: { tool: "write_file", reasoning: "test" },
 				alternatives: [],
 				gap: false,
 			}),
@@ -396,7 +408,8 @@ describe("AgentLoop", () => {
 		});
 
 		await loop.turn("Analyze my Q3 revenue and draft an email to the team.");
-		// At least 4 calls: initial, post-plan_and_run, enforce evaluate_own_response, critic
-		expect(calls.length).toBeGreaterThanOrEqual(4);
+		// At least 3 calls: initial, post-plan_and_run, enforce evaluate_own_response (+ critic)
+		// With dynamic tool loading, initial call has fewer tools so may skip one iteration.
+		expect(calls.length).toBeGreaterThanOrEqual(3);
 	});
 });

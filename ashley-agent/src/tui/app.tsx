@@ -1,5 +1,5 @@
-import { useKeyboard, useTimeline } from "@opentui/solid";
-import { Show, createSignal, onMount, For } from "solid-js";
+import { useKeyboard } from "@opentui/solid";
+import { Show } from "solid-js";
 import { TextAttributes } from "@opentui/core";
 import { ChatPanel } from "./components/ChatPanel";
 import { InputPanel } from "./components/InputPanel";
@@ -9,7 +9,7 @@ import { useTui } from "./context";
 import { fmtPct } from "./utils";
 
 export function App() {
-	const { state, actions } = useTui();
+	const { state, actions, startSession } = useTui();
 
 	const model = () => {
 		const raw = state.model || "openai/gpt-oss-120b";
@@ -17,6 +17,12 @@ export function App() {
 	};
 
 	const turn = () => state.messages.filter((msg) => msg.role === "user").length;
+	const planProgress = () => {
+		const steps = state.currentPlan.steps;
+		if (steps.length === 0) return "plan: none";
+		const done = steps.filter((step) => ["done", "skipped"].includes(step.status)).length;
+		return `plan: ${done}/${steps.length}`;
+	};
 
 	useKeyboard((key) => {
 		if (key.ctrl) {
@@ -29,8 +35,14 @@ export function App() {
 				return;
 			}
 
+			if (char === "g") {
+				key.preventDefault();
+				void startSession?.();
+				return;
+			}
+
 			// Switch Tabs with Ctrl+<Letter>
-			const tab = TABS.find((t) => t.label[0] === char);
+			const tab = TABS.find((t) => t.key === char);
 			if (tab) {
 				key.preventDefault();
 				actions.setInspectorTab(tab.id as any);
@@ -54,21 +66,21 @@ export function App() {
 			backgroundColor="#000000"
 			position="relative"
 		>
-			{/* Top Status Line */}
+			{/* Top status. Keep borders off height-1 rows; OpenTUI counts borders as real cells. */}
 			<box 
 				flexDirection="row" 
 				justifyContent="spaceBetween" 
-				paddingX={1} 
-				backgroundColor="#0A0A0A"
-				height={1}
+				paddingX={2}
+				backgroundColor="#000000"
+				height={2}
 				alignItems="center"
 			>
 				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><b>{"ASHLEY"}</b></text>
-					<text color="#404040">{"|"}</text>
+					<text color="#FFFFFF"><strong>{"ASHLEY"}</strong></text>
+					<text color="#737373">{"|"}</text>
 					<text color="#FFFFFF">{`turn ${turn()}`}</text>
-					<text color="#404040">{"|"}</text>
-					<text color="#D4D4D4">{model()}</text>
+					<text color="#737373">{"|"}</text>
+					<text color="#737373">{model()}</text>
 				</box>
 				<box flexDirection="row" gap={1}>
 					<box flexDirection="row">
@@ -90,33 +102,40 @@ export function App() {
 				</box>
 			</box>
 
-			{/* REPL (Top) */}
-			<box 
-				flexDirection="column" 
-				flexGrow={1} 
-				flexBasis="0" 
-				border={state.inspectorVisible ? true : undefined} 
-				borderColor="#404040"
+			{/* REPL — 7/10 of remaining rows when inspector visible, all of it otherwise.
+			    minHeight=0 is critical: without it, the column tries to grow to fit
+			    all chat history and steals rows from the inspector + keybar. */}
+			<box
+				flexDirection="column"
+				width="100%"
+				flexBasis="0"
+				flexGrow={state.inspectorVisible ? 7 : 1}
+				minHeight={0}
+				borderBottom={state.inspectorVisible ? true : undefined}
+				borderColor="#737373"
 			>
 				<ChatPanel />
 				<InputPanel />
 			</box>
 
-			{/* Inspector (Bottom) */}
+			{/* Inspector — 3/10 of remaining rows. minHeight=0 lets the inner
+			    scrollbox actually scroll instead of inflating its parent. */}
 			<Show when={state.inspectorVisible}>
-				<box flexDirection="column" flexBasis="50%">
+				<box flexDirection="column" flexBasis="0" flexGrow={3} minHeight={0}>
 					<Inspector />
 				</box>
 			</Show>
 
-			{/* Bottom Keybar */}
+			{/* Bottom keybar */}
 			<box 
 				flexDirection="row" 
 				justifyContent="spaceBetween" 
 				paddingX={2} 
-				backgroundColor="#0A0A0A"
-				height={1}
+				backgroundColor="#000000"
+				height={2}
 				alignItems="center"
+				borderTop
+				borderColor="#202020"
 			>
 				<box flexDirection="row" gap={2}>
 					<box flexDirection="row" gap={1}>
@@ -125,14 +144,18 @@ export function App() {
 					</box>
 					{TABS.map(t => (
 						<box flexDirection="row" gap={1}>
-							<text color="#737373" attributes={TextAttributes.DIM}>{`^${t.label[0]}`}</text>
+							<text color="#737373" attributes={TextAttributes.DIM}>{`^${t.key}`}</text>
 							<text color="#FFFFFF">{t.label}</text>
 						</box>
 					))}
+					<box flexDirection="row" gap={1}>
+						<text color="#737373" attributes={TextAttributes.DIM}>{"^g"}</text>
+						<text color="#FFFFFF">{"greet"}</text>
+					</box>
 				</box>
 				<box flexDirection="row" gap={2}>
 					<text color="#737373">{`idle in ${state.idle.nextFire}`}</text>
-					<text color="#737373">{`plan: 4/7`}</text>
+					<text color="#737373">{planProgress()}</text>
 					<text color="#FFFFFF" attributes={TextAttributes.BLINK}>{"█"}</text>
 				</box>
 			</box>

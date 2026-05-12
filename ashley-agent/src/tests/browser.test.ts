@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import { MODEL_JUDGE } from "../constants";
+import { BROWSER_TASK_MODEL } from "../tools/browser";
 
 // ── Mock ../provider before importing callBrowserTask ─────────────────────────
 // Mocking the provider directly is simpler and more stable than mocking the
@@ -76,7 +77,7 @@ describe("callBrowserTask (PinchTab)", () => {
 		const result = await callBrowserTask("Do something");
 		expect(result.success).toBe(true);
 		expect(result.text).toBe("Task completed.");
-		expect(result.model).toBe(MODEL_JUDGE);
+		expect(result.model).toBe(BROWSER_TASK_MODEL);
 	});
 
 	it("returns success: false when LLM produces no text", async () => {

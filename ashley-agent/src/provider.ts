@@ -31,6 +31,7 @@ export interface ProviderCall {
 	tools: ToolDef[];
 	onToken?: (token: string) => void;
 	maxTokens?: number;
+	suppressReasoning?: boolean;
 }
 
 export interface LLMProvider {
@@ -118,6 +119,18 @@ function parseToolCalls(rawCalls: any[]): ToolCall[] {
 	}));
 }
 
+function shouldSendIncludeReasoning(input: ProviderCall): boolean {
+	if (input.suppressReasoning) return false;
+	return process.env.ASHLEY_INCLUDE_REASONING === "true";
+}
+
+function isIncludeReasoningUnsupported(err: any): boolean {
+	const text = String(
+		err?.message ?? err?.error?.message ?? err?.response?.data?.error?.message ?? "",
+	).toLowerCase();
+	return text.includes("include_reasoning") && text.includes("not supported");
+}
+
 export class OpenAICompatibleProvider implements LLMProvider {
 	readonly kind = "openai-compatible" as const;
 
@@ -130,7 +143,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
 		const { default: OpenAI } = await import("openai");
 		const client = new OpenAI({ apiKey: this.apiKey, baseURL: this.baseURL });
 
-		const makeRequest = async (withTools: boolean) => {
+		const makeRequest = async (withTools: boolean, includeReasoning = shouldSendIncludeReasoning(input)) => {
 			const params: any = {
 				model: input.model,
 				max_tokens: input.maxTokens ?? 4096,
@@ -142,27 +155,42 @@ export class OpenAICompatibleProvider implements LLMProvider {
 					? {
 							tools: openAiTools(input.tools),
 							parallel_tool_calls: false,
-							include_reasoning: false,
+							...(includeReasoning ? { include_reasoning: false } : {}),
 						}
 					: {}),
 				stream: true,
+				// Groq + OpenAI return token usage in the final stream chunk
+				// when this is set. Cheap; captures cost data per call.
+				stream_options: { include_usage: true },
 			};
 
 			const streamOrResponse = await (client.chat.completions.create(params) as any);
 			let text = "";
 			const rawCalls: any[] = [];
 			let thinkingActive = false;
+			let usage: { prompt: number; completion: number; total: number } | undefined;
 
 			if (!streamOrResponse?.[Symbol.asyncIterator]) {
+				const u = streamOrResponse?.usage;
 				return {
 					text: streamOrResponse?.choices?.[0]?.message?.content ?? "",
 					toolCalls: [],
 					stopReason: "end_turn",
+					usage: u
+						? { prompt: u.prompt_tokens ?? 0, completion: u.completion_tokens ?? 0, total: u.total_tokens ?? 0 }
+						: undefined,
 				};
 			}
 
 			for await (const chunk of streamOrResponse) {
-				const delta = chunk.choices[0]?.delta as any;
+				if (chunk.usage) {
+					usage = {
+						prompt: chunk.usage.prompt_tokens ?? 0,
+						completion: chunk.usage.completion_tokens ?? 0,
+						total: chunk.usage.total_tokens ?? 0,
+					};
+				}
+				const delta = chunk.choices?.[0]?.delta as any;
 				if (delta?.reasoning_content) {
 					if (!thinkingActive) {
 						input.onToken?.("\x1b[2m[thinking]\x1b[0m ");
@@ -199,12 +227,17 @@ export class OpenAICompatibleProvider implements LLMProvider {
 				text,
 				toolCalls,
 				stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
+				usage,
 			};
 		};
 
 		try {
 			return await withRetry(() => makeRequest(true));
 		} catch (err: any) {
+			if (isIncludeReasoningUnsupported(err)) {
+				console.error("[provider] include_reasoning unsupported — retrying without reasoning param");
+				return await withRetry(() => makeRequest(true, false));
+			}
 			if (
 				err?.code === "tool_use_failed" ||
 				err?.error?.code === "tool_use_failed"
@@ -335,20 +368,29 @@ export async function callProviderWithModel(
 	systemPrompt: string,
 	messages: any[],
 	tools: any[],
+	options: { suppressReasoning?: boolean; maxTokens?: number } = {},
 ): Promise<LLMResponse> {
 	const provider = makeProvider();
 	const resolved = resolveProviderModel(provider.kind, model);
-	// Use the resolved model name as the perf label so reflective (judge)
-	// vs main loop calls show up as separate rows.
-	return Perf.time("llm", resolved, () =>
-		provider.call({
+	const t0 = performance.now();
+	let status: "ok" | "error" = "ok";
+	let resp: LLMResponse | undefined;
+	try {
+		resp = await provider.call({
 			model: resolved,
 			systemPrompt,
 			messages,
 			tools,
-			maxTokens: 8192,
-		}),
-	);
+			maxTokens: options.maxTokens ?? 8192,
+			suppressReasoning: options.suppressReasoning,
+		});
+		return resp;
+	} catch (err) {
+		status = "error";
+		throw err;
+	} finally {
+		Perf.record("llm", resolved, performance.now() - t0, status, resp?.usage);
+	}
 }
 
 export async function callLocalModel(
@@ -371,7 +413,7 @@ export async function callLocalModel(
 	return resp.text;
 }
 
-export function callProvider(
+export async function callProvider(
 	systemPrompt: string,
 	messages: any[],
 	tools: any[],
@@ -380,17 +422,25 @@ export function callProvider(
 	const provider = makeProvider();
 	const requestedModel = process.env.PROVIDER_MODEL ?? MODEL_MAIN;
 	const resolved = resolveProviderModel(provider.kind, requestedModel);
-
-	return Perf.time("llm", resolved, () =>
-		provider.call({
+	const t0 = performance.now();
+	let status: "ok" | "error" = "ok";
+	let resp: LLMResponse | undefined;
+	try {
+		resp = await provider.call({
 			model: resolved,
 			systemPrompt,
 			messages,
 			tools,
 			onToken,
 			maxTokens: 4096,
-		}),
-	);
+		});
+		return resp;
+	} catch (err) {
+		status = "error";
+		throw err;
+	} finally {
+		Perf.record("llm", resolved, performance.now() - t0, status, resp?.usage);
+	}
 }
 
 export const providerInternals = {

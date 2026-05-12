@@ -18,6 +18,7 @@ import { loadVoiceConfig } from "../voice/config";
 import { ElevenLabsTtsProvider } from "../voice/providers/elevenlabs-tts";
 import { SpeechRouter } from "../voice/speech-router";
 import { checkHealth, fetchStartupMessage } from "../startup";
+import { attachFileLogger, defaultLogPath } from "../logger";
 import { createTuiState } from "./state";
 import { TuiContext } from "./context";
 import { App } from "./app";
@@ -79,6 +80,8 @@ export async function runTui() {
 	//   2. Barge-in (voice session flips to "listening") kills playback.
 	//   3. TUI shutdown stops any in-flight speech immediately.
 	let currentSpeaker: ChildProcess | null = null;
+	let speechQueue: Promise<void> = Promise.resolve();
+	let speechEpoch = 0;
 
 	const playSpeech = (audioBase64: string, format: "mp3" = "mp3") => {
 		// Kill prior playback so a fast follow-up reply doesn't double-talk.
@@ -93,7 +96,24 @@ export async function runTui() {
 		});
 	};
 
+	const playSpeechQueued = (audioBase64: string, format: "mp3" = "mp3") =>
+		new Promise<void>((resolve) => {
+			const path = join(tmpdir(), `ashley-tts-${Date.now()}.${format}`);
+			writeFileSync(path, Buffer.from(audioBase64, "base64"));
+			currentSpeaker = spawn("afplay", [path], { stdio: "ignore" });
+			currentSpeaker.once("exit", () => {
+				currentSpeaker = null;
+				resolve();
+			});
+			currentSpeaker.once("error", () => {
+				currentSpeaker = null;
+				resolve();
+			});
+		});
+
 	const stopSpeech = () => {
+		speechEpoch++;
+		speechQueue = Promise.resolve();
 		try { currentSpeaker?.kill(); } catch {}
 		currentSpeaker = null;
 	};
@@ -106,10 +126,51 @@ export async function runTui() {
 	// turns would synthesize audio twice (once via VoiceSession.maybeSpeak,
 	// once via this path).
 	const ttsEnabled = process.env.ASHLEY_TTS === "true";
-	const ttsProvider = ttsEnabled ? new ElevenLabsTtsProvider(loadVoiceConfig()) : null;
-	const ttsRouter = ttsEnabled
-		? new SpeechRouter(loadVoiceConfig().maxSpokenChars)
-		: null;
+	const voiceConfig = loadVoiceConfig();
+	const ttsProvider = ttsEnabled ? new ElevenLabsTtsProvider(voiceConfig) : null;
+	const ttsRouter = ttsEnabled ? new SpeechRouter(voiceConfig.maxSpokenChars) : null;
+	let ttsChunkBuffer = "";
+	let spokenCharsThisTurn = 0;
+
+	const queueSpeechChunk = (raw: string) => {
+		if (!ttsProvider) return;
+		const text = raw.replace(/\s+/g, " ").trim();
+		if (!text) return;
+		const remaining = voiceConfig.maxSpokenChars - spokenCharsThisTurn;
+		if (remaining <= 0) return;
+		const speakable = text.slice(0, remaining);
+		spokenCharsThisTurn += speakable.length;
+		const epoch = speechEpoch;
+		speechQueue = speechQueue
+			.then(async () => {
+				if (epoch !== speechEpoch) return;
+				const bytes = await ttsProvider.synthesize(speakable);
+				if (epoch !== speechEpoch) return;
+				await playSpeechQueued(Buffer.from(bytes).toString("base64"));
+			})
+			.catch((e: any) => {
+				console.error("[tts]", e?.message ?? String(e));
+			});
+	};
+
+	const queueTokenForSpeech = (token: string) => {
+		if (!ttsEnabled) return;
+		ttsChunkBuffer += token;
+		const enoughForNaturalChunk = ttsChunkBuffer.length >= 90;
+		const ready =
+			(enoughForNaturalChunk && /[.!?]\s*$/.test(ttsChunkBuffer)) ||
+			(enoughForNaturalChunk && /\n\s*$/.test(ttsChunkBuffer)) ||
+			ttsChunkBuffer.length >= 220;
+		if (!ready) return;
+		queueSpeechChunk(ttsChunkBuffer);
+		ttsChunkBuffer = "";
+	};
+
+	const flushTokenSpeech = () => {
+		if (!ttsChunkBuffer.trim()) return;
+		queueSpeechChunk(ttsChunkBuffer);
+		ttsChunkBuffer = "";
+	};
 
 	const speakReply = async (text: string) => {
 		if (!ttsProvider || !ttsRouter) return;
@@ -156,6 +217,14 @@ export async function runTui() {
 		}
 	});
 
+	// File-tee logger. Must be attached AFTER createCliRenderer so OpenTUI's
+	// console patch runs first; our wrapper sits on top and writes to disk
+	// before delegating to OpenTUI's overlay capture. Override the path with
+	// ASHLEY_LOG_FILE; default is ~/.ashley/logs/agent-YYYY-MM-DD.log.
+	const logFile = process.env.ASHLEY_LOG_FILE ?? defaultLogPath();
+	attachFileLogger(logFile);
+	console.log(`[ashley] log file: ${logFile}`);
+
 	// Copy-on-select: OpenTUI's raw mouse mode hijacks the terminal's native
 	// click-and-drag selection, so Ctrl+Shift+C / Cmd+C have nothing to copy.
 	// Forward the selection to the system clipboard via OSC 52 (works over SSH
@@ -189,9 +258,6 @@ export async function runTui() {
 	let toolStartTimes = new Map<string, number>();
 	let streamedThisTurn = false;
 
-	// Show "Starting..." immediately
-	actions.appendSystemMessage("Starting ashley-core...");
-
 	// Single entry point for every loop.turn — owns the isGenerating/mode/tool
 	// lifecycle so the user can always see whether work is in flight, including
 	// for synthetic turns (startup, idle, reminder) that don't go through the
@@ -201,21 +267,25 @@ export async function runTui() {
 		opts?: Parameters<AgentLoop["turn"]>[1],
 	): Promise<string | undefined> => {
 		if (state.isGenerating) return; // never queue — drop instead
+		actions.clearTurnTelemetry();
 		actions.setGenerating(true);
 		actions.setMode("thinking");
 		currentAssistantId = null;
 		streamedThisTurn = false;
+		ttsChunkBuffer = "";
+		spokenCharsThisTurn = 0;
 		try {
 			const reply = await loop.turn(text, opts);
 			// Fire-and-forget TTS so the text lands in the chat panel
 			// immediately and audio follows ~600ms behind. Gated on env
 			// flag (see ttsEnabled). Errors surface via console overlay.
-			if (reply) void speakReply(reply);
+			if (reply && !streamedThisTurn) void speakReply(reply);
 			return reply;
 		} catch (e: any) {
 			actions.appendSystemMessage(`Error: ${e?.message ?? String(e)}`);
 			return undefined;
 		} finally {
+			flushTokenSpeech();
 			actions.setGenerating(false);
 			actions.setMode("idle");
 			actions.clearTools();
@@ -258,7 +328,6 @@ export async function runTui() {
 
 	try {
 		core = await startCoreSilent(socketPath);
-		actions.appendSystemMessage("Core ready.");
 	} catch (e: any) {
 		actions.appendSystemMessage(`Core failed: ${e.message}`);
 		// renderer.destroy() runs onDestroy (which is a no-op here since core
@@ -281,7 +350,9 @@ export async function runTui() {
 
 	ensureWikiDirs();
 	const registry = new ToolRegistry();
-	const executor = new PlanExecutor(bridge, registry);
+	const executor = new PlanExecutor(bridge, registry, (event) => {
+		actions.applyPlanExecutorEvent(event);
+	});
 	const toolManager = new ToolManager(registry, bridge);
 	registerBuiltins(registry, bridge, executor, toolManager);
 
@@ -306,6 +377,7 @@ export async function runTui() {
 		},
 		onToken: (token) => {
 			streamedThisTurn = true;
+			queueTokenForSpeech(token);
 			if (!currentAssistantId) {
 				currentAssistantId = actions.appendAssistantMessage(token);
 			} else {
@@ -352,10 +424,27 @@ export async function runTui() {
 		return chunks && chunks.length > 0 ? chunks : [text];
 	}
 
+	function summarizeToolResult(name: string, result: unknown): string {
+		if (name === "load_tool_group" && result && typeof result === "object") {
+			const data = result as any;
+			return Array.isArray(data.tools)
+				? `loaded ${data.group}: ${data.tools.join(", ")}`
+				: "group loaded";
+		}
+		if (name === "plan_and_run" && result && typeof result === "object") {
+			const data = result as any;
+			const count = Array.isArray(data.steps) ? data.steps.length : 0;
+			return `${data.status ?? "done"} · ${count} steps`;
+		}
+		if (result && typeof result === "object" && "error" in result) {
+			return String((result as any).error).slice(0, 90);
+		}
+		return "done";
+	}
+
 	// ── 4. Health check (TUI-safe: returns data, never touches stdout) ──────
 	try {
-		const health = await checkHealth(bridge);
-		actions.appendSystemMessage(`Memory: ${health.summary}`);
+		await checkHealth(bridge);
 	} catch {
 		// Non-fatal
 	}
@@ -367,16 +456,26 @@ export async function runTui() {
 		input: Record<string, unknown>,
 		approve: any,
 	) {
+		const logId = actions.startToolCall(name, input);
+		if (name === "plan_and_run") {
+			actions.setCurrentPlanFromInput(input);
+		}
 		actions.addTool(name);
 		toolStartTimes.set(name, Date.now());
 		try {
 			const result = await originalDispatch(name, input, approve);
 			const duration = Date.now() - (toolStartTimes.get(name) ?? Date.now());
-			actions.updateTool(name, "success", duration);
+			const ok = !(result && typeof result === "object" && "error" in result);
+			actions.updateTool(name, ok ? "success" : "error", duration);
+			actions.finishToolCall(logId, ok, duration, summarizeToolResult(name, result));
+			if (name === "plan_and_run") {
+				actions.updateCurrentPlanFromResult(result);
+			}
 			return result;
 		} catch (e) {
 			const duration = Date.now() - (toolStartTimes.get(name) ?? Date.now());
 			actions.updateTool(name, "error", duration);
+			actions.finishToolCall(logId, false, duration, e instanceof Error ? e.message : String(e));
 			throw e;
 		}
 	};
@@ -447,8 +546,6 @@ export async function runTui() {
 	// ── 9. Startup turn ─────────────────────────────────────────────────────
 	if (process.env.ASHLEY_STARTUP_TURN === "true") {
 		await startSession();
-	} else {
-		actions.appendSystemMessage("Session idle. Press Ctrl+G to ask Ashley to greet, or just type.");
 	}
 
 	// Lifecycle is owned by OpenTUI: signals → renderer.destroy → onDestroy

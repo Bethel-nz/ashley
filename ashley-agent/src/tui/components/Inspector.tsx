@@ -1,4 +1,4 @@
-import { Switch, Match } from "solid-js";
+import { Switch, Match, For } from "solid-js";
 import { TextAttributes } from "@opentui/core";
 import { useTui } from "../context";
 import { StateTab } from "./tabs/StateTab";
@@ -9,12 +9,12 @@ import { IdleTab } from "./tabs/IdleTab";
 import { PromptTab } from "./tabs/PromptTab";
 
 export const TABS = [
-	{ id: "state", label: "state" },
-	{ id: "plan", label: "plan" },
-	{ id: "memory", label: "memory" },
-	{ id: "tools", label: "tools" },
-	{ id: "idle", label: "idle" },
-	{ id: "prompt", label: "prompt" },
+	{ id: "state", label: "state", key: "s", width: 14 },
+	{ id: "plan", label: "plan", key: "p", width: 14 },
+	{ id: "memory", label: "memory", key: "m", width: 16 },
+	{ id: "tools", label: "tools", key: "t", width: 14 },
+	{ id: "idle", label: "idle", key: "i", width: 14 },
+	{ id: "prompt", label: "prompt", key: "r", width: 16 },
 ] as const;
 
 export function Inspector() {
@@ -22,34 +22,43 @@ export function Inspector() {
 
 	return (
 		<box flexDirection="column" flexGrow={1} backgroundColor="#000000">
-			{/* Tab Header */}
-			<box flexDirection="row" borderBottom borderColor="#FFFFFF" backgroundColor="#000000">
-				{TABS.map((t) => (
-					<box
-						paddingX={1}
-						paddingY={0}
-						borderRight
-						borderColor="#FFFFFF"
-						backgroundColor={state.inspectorTab === t.id ? "#FFFFFF" : "#000000"}
-						onClick={() => actions.setInspectorTab(t.id)}
-					>
-						<text color={state.inspectorTab === t.id ? "#000000" : "#FFFFFF"}>
-							<b>
-								{state.inspectorTab !== t.id ? `^${t.label[0]} ` : ""}
-								{t.label}
-							</b>
-						</text>
-					</box>
-				))}
+			{/* Tab header. Compact so it does not steal rows from the inspector body. */}
+			<box
+				flexDirection="row"
+				borderBottom
+				borderColor="#202020"
+				backgroundColor="#000000"
+				height={2}
+				alignItems="center"
+			>
+				<For each={TABS}>
+					{(t) => (
+						<box
+							width={t.width}
+							paddingX={1}
+							backgroundColor={state.inspectorTab === t.id ? "#202020" : "#000000"}
+							onMouseDown={() => actions.setInspectorTab(t.id)}
+							borderRight
+							borderColor="#202020"
+						>
+							<text color="#FFFFFF">
+								<strong>
+									{state.inspectorTab !== t.id ? `^${t.key} ` : ""}
+									{t.label}
+								</strong>
+							</text>
+						</box>
+					)}
+				</For>
 				<box flexGrow={1} />
-				<box paddingX={1}>
+				<box paddingX={2}>
 					<text color="#737373" attributes={TextAttributes.DIM}>
-						<i>{`inspecting ${state.inspectorTab}`}</i>
+						<em>{`inspect ${state.inspectorTab}`}</em>
 					</text>
 				</box>
 			</box>
 
-			{/* Tab Body */}
+			{/* Tab body */}
 			<scrollbox
 				flexGrow={1}
 				minHeight={0}
@@ -74,7 +83,7 @@ export function Inspector() {
 					<Match when={state.inspectorTab === "prompt"}>
 						<PromptTab />
 					</Match>
-					<Match when={true}>
+					<Match when={state.inspectorTab === "tools"}>
 						<ToolsTab />
 					</Match>
 				</Switch>

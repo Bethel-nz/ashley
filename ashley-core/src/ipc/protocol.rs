@@ -230,6 +230,25 @@ pub enum Request {
         step_id: String,
         patch_json: String,
     },
+    /// Store a successful plan DAG as a retrievable case for Case-Based Planning.
+    StorePlanCase {
+        goal: String,
+        goal_embedding: Vec<f32>,
+        steps_json: String,
+        success_count: Option<i64>,
+        fail_count: Option<i64>,
+    },
+    /// Retrieve the most similar past plan case by goal embedding cosine similarity.
+    RetrievePlanCase {
+        goal_embedding: Vec<f32>,
+        /// Minimum cosine similarity threshold (default: 0.85).
+        threshold: Option<f32>,
+    },
+    /// Increment success/fail counter on a stored plan case.
+    UpdatePlanCaseOutcome {
+        case_sid: String,
+        success: bool,
+    },
     /// Fetch the last N turns (oldest-first). Used at startup for warm greeting.
     FetchRecentTurns {
         n: u8,
