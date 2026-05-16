@@ -1,4 +1,5 @@
 import { createSignal, onMount, For } from "solid-js";
+import { UI } from "./ui";
 
 export function BlockSpinner(props: { color?: string }) {
 	const [frame, setFrame] = createSignal(0);
@@ -15,7 +16,7 @@ export function BlockSpinner(props: { color?: string }) {
 		<box flexDirection="row" gap={0}>
 			<For each={blocks}>
 				{(b, index) => (
-					<text color={index() === frame() ? (props.color ?? "#FFFFFF") : "#737373"}>
+					<text fg={index() === frame() ? (props.color ?? UI.text) : UI.muted}>
 						{b}
 					</text>
 				)}

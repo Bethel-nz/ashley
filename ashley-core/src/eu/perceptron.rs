@@ -126,7 +126,9 @@ impl Gatekeeper {
 
         let mut h1 = [0.0f32; HIDDEN1_DIM];
         let mut h2 = [0.0f32; HIDDEN2_DIM];
-        forward_pass(x, &self.w1, &self.b1, &self.w2, &self.b2, &self.w3, self.b3, &mut h1, &mut h2)
+        forward_pass(
+            x, &self.w1, &self.b1, &self.w2, &self.b2, &self.w3, self.b3, &mut h1, &mut h2,
+        )
     }
 
     /// Score with epistemic uncertainty via SWAG posterior sampling.
@@ -169,7 +171,8 @@ impl Gatekeeper {
         }
 
         let mean = samples.iter().sum::<f32>() / NUM_SWAG_SAMPLES as f32;
-        let variance = samples.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / NUM_SWAG_SAMPLES as f32;
+        let variance =
+            samples.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / NUM_SWAG_SAMPLES as f32;
         let std = variance.sqrt();
         (mean, variance, std)
     }
@@ -347,6 +350,7 @@ impl Gatekeeper {
         // Tier thresholds on conformal interval width
         const THETA1: f32 = 0.05;
         const THETA2: f32 = 0.15;
+        #[allow(dead_code)]
         const THETA3: f32 = 0.30;
 
         if interval_width < THETA1 && eu_worst > 0.0 {
@@ -502,6 +506,7 @@ impl Gatekeeper {
 
     /// Reinitialize SWAG statistics to center on the current weights.
     /// Use after manually setting weights (e.g., in tests or calibration).
+    #[allow(dead_code)]
     pub fn reset_swag_to_current_weights(&mut self) {
         self.swag_mean = self.flatten_weights();
         self.swag_cov = vec![0.0f32; TOTAL_PARAMS * TOTAL_PARAMS];
@@ -676,12 +681,7 @@ impl SimpleRng {
     }
 }
 
-fn sample_from_cholesky(
-    mean: &[f32],
-    l: &[f32],
-    n: usize,
-    rng: &mut SimpleRng,
-) -> Vec<f32> {
+fn sample_from_cholesky(mean: &[f32], l: &[f32], n: usize, rng: &mut SimpleRng) -> Vec<f32> {
     let mut z = vec![0.0f32; n];
     for i in 0..n {
         z[i] = rng.standard_normal();
@@ -723,7 +723,11 @@ fn relu(x: f32) -> f32 {
 }
 
 fn relu_derivative(x: f32) -> f32 {
-    if x > 0.0 { 1.0 } else { 0.0 }
+    if x > 0.0 {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 fn sigmoid(z: f32) -> f32 {

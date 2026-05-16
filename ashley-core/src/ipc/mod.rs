@@ -39,6 +39,28 @@ async fn handle_connection(stream: UnixStream, state: Arc<AppState>) -> Result<(
         let mut guard = state.conn_tx.lock().await;
         *guard = Some(frame_tx.clone());
     }
+    let mut telemetry_rx = state.telemetry_tx.subscribe();
+    let telemetry_frame_tx = frame_tx.clone();
+    let telemetry_task = tokio::spawn(async move {
+        loop {
+            match telemetry_rx.recv().await {
+                Ok(event) => {
+                    let push = PushEvent {
+                        push: true,
+                        op: event.op,
+                        data: event.data,
+                    };
+                    if let Ok(bytes) = rmp_serde::to_vec_named(&push) {
+                        if telemetry_frame_tx.send(encode_frame(&bytes)).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 
     // Writer task — drains frame_rx and writes to the socket.
     let write_task = tokio::spawn(async move {
@@ -72,6 +94,7 @@ async fn handle_connection(stream: UnixStream, state: Arc<AppState>) -> Result<(
         let mut guard = state.conn_tx.lock().await;
         *guard = None;
     }
+    telemetry_task.abort();
     write_task.abort();
     Ok(())
 }

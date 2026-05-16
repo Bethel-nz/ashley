@@ -36,7 +36,7 @@ use crate::vision::{
 use crate::worker::hooks::{send_notification, stamp_last_ashley_message, stamp_last_user_message};
 use aurora_db::Aurora;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, Mutex};
 
 pub struct AppState {
     pub db: Aurora,
@@ -45,6 +45,9 @@ pub struct AppState {
     /// Write channel to the currently connected client (None when no client connected).
     /// Used by push_event() to send unsolicited frames.
     pub conn_tx: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
+    /// Core-owned telemetry stream. IPC clients can subscribe and visualize it,
+    /// but telemetry production is independent of any UI.
+    pub telemetry_tx: broadcast::Sender<crate::telemetry::CoreTelemetryEvent>,
     pub data_dir: String,
 }
 
@@ -100,6 +103,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             crate::dbg!("get_agenda", "");
             match get_agenda(&state.db).await {
                 Ok(items) => Response::json(items),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetCoreTelemetry => {
+            crate::dbg!("get_core_telemetry", "");
+            match crate::telemetry::snapshot(state).await {
+                Ok(data) => Response::ok(data),
                 Err(e) => Response::err(e.to_string()),
             }
         }
@@ -905,6 +916,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::ListPlanCases => {
+            crate::dbg!("list_plan_cases", "");
+            match crate::memory::plan_cases::list_plan_cases(&state.db).await {
+                Ok(cases) => Response::json(cases),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
         Request::ObservePersonality {
             trait_name,
             observation,
@@ -1203,8 +1222,19 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 };
             let mut calc = ExpectedUtilityCalculator::new(EuConfig::default());
             calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
-            let (reward, summary) =
-                calc.process_feedback(&action_type, &user_response, response_latency_ms, &turns);
+
+            // Load cognitive parameters for trust-weighted learning
+            let mut cognitive = crate::memory::cognitive_params::load_cognitive_params(&state.db)
+                .await
+                .unwrap_or_default();
+
+            let (reward, summary) = calc.process_feedback_cognitive(
+                &action_type,
+                &user_response,
+                response_latency_ms,
+                &turns,
+                Some(&mut cognitive),
+            );
 
             // Persist updated weights back to Aurora
             let (weights_json, bandit_json) = calc.save_to_facts();
@@ -1221,6 +1251,10 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             )
             .await;
 
+            // Persist updated cognitive parameters
+            let _ =
+                crate::memory::cognitive_params::save_cognitive_params(&state.db, &cognitive).await;
+
             crate::dbg!("record_feedback:ok", "reward={:.2} {}", reward, summary);
             Response::ok(serde_json::json!({
                 "reward": reward,
@@ -1228,6 +1262,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 "weights_updated": calc.config.bandit.update_count,
                 "skipped": false,
                 "presence": presence,
+                "epistemic_trust": cognitive.epistemic_trust,
             }))
         }
 
@@ -1305,9 +1340,12 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             tool,
             intent,
             success,
+            error_message,
         } => {
             crate::dbg!("record_tool_usage", "tool={} success={}", tool, success);
-            match record_tool_usage(&state.db, &tool, &intent, success).await {
+            match record_tool_usage(&state.db, &tool, &intent, success, error_message.as_deref())
+                .await
+            {
                 Ok(usage) => Response::json(usage),
                 Err(e) => Response::err(e.to_string()),
             }
@@ -1330,6 +1368,155 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
 
+        Request::ObserveCognitive {
+            observation_type,
+            value,
+        } => {
+            crate::dbg!(
+                "observe_cognitive",
+                "type={} value={:.2}",
+                observation_type,
+                value
+            );
+            let _params = crate::memory::cognitive_params::load_cognitive_params(&state.db)
+                .await
+                .unwrap_or_default();
+
+            let field = match observation_type.as_str() {
+                "risk_aversion"
+                | "loss_aversion"
+                | "time_preference"
+                | "epistemic_trust"
+                | "interruption_tolerance"
+                | "correction_rate"
+                | "belief_consistency" => observation_type.as_str(),
+                _ => {
+                    return Response::err(format!(
+                        "Unknown observation type: {}",
+                        observation_type
+                    ));
+                }
+            };
+
+            match crate::memory::cognitive_params::update_param(&state.db, field, value).await {
+                Ok(updated) => Response::json(updated),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetCognitiveProfile => {
+            crate::dbg!("get_cognitive_profile", "");
+            match crate::memory::cognitive_params::load_cognitive_params(&state.db).await {
+                Ok(params) => Response::json(params),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::PruneMemory { query, before_iso } => {
+            crate::dbg!("prune_memory", "query={:?} before={:?}", query, before_iso);
+            // Prune learned patterns from Aurora facts that match the query
+            let mut deleted_patterns = 0usize;
+            match crate::memory::facts::fetch_all_facts(&state.db).await {
+                Ok(facts) => {
+                    for fact in facts {
+                        if !fact.key.starts_with("learned:") {
+                            continue;
+                        }
+                        let desc = fact
+                            .value
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let matches_query = desc.to_lowercase().contains(&query.to_lowercase());
+                        let matches_date = if let Some(ref before) = before_iso {
+                            let created = fact
+                                .value
+                                .get("created_at")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            created < before.as_str()
+                        } else {
+                            true
+                        };
+                        if matches_query && matches_date {
+                            if crate::memory::facts::delete_fact(&state.db, &fact.key)
+                                .await
+                                .is_ok()
+                            {
+                                deleted_patterns += 1;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    crate::dbg!("prune_memory:err", "{e}");
+                    return Response::err(e.to_string());
+                }
+            }
+            crate::dbg!("prune_memory:ok", "deleted_patterns={}", deleted_patterns);
+            Response::ok(serde_json::json!({ "deleted_patterns": deleted_patterns }))
+        }
+
+        Request::GetValueDrift => {
+            crate::dbg!("get_value_drift", "");
+            let pending = load_pending_drifts(&state.db).await;
+            match crate::memory::cognitive_params::load_cognitive_params(&state.db).await {
+                Ok(params) => Response::ok(serde_json::json!({
+                    "drift_count": params.drift_count,
+                    "confirmed_drifts": params.confirmed_drifts,
+                    "pending_drifts": pending,
+                })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::ConfirmDrift { preference_key } => {
+            crate::dbg!("confirm_drift", "key={}", preference_key);
+            let mut pending = load_pending_drifts(&state.db).await;
+            let found = pending
+                .iter()
+                .position(|d| d.preference_key == preference_key);
+            if let Some(idx) = found {
+                let mut params = crate::memory::cognitive_params::load_cognitive_params(&state.db)
+                    .await
+                    .unwrap_or_default();
+                params.confirmed_drifts += 1;
+                pending.remove(idx);
+                let _ = save_pending_drifts(&state.db, &pending).await;
+                match crate::memory::cognitive_params::save_cognitive_params(&state.db, &params)
+                    .await
+                {
+                    Ok(_) => Response::ok(
+                        serde_json::json!({ "confirmed": true, "key": preference_key }),
+                    ),
+                    Err(e) => Response::err(e.to_string()),
+                }
+            } else {
+                Response::err(format!(
+                    "drift '{}' not found in pending list",
+                    preference_key
+                ))
+            }
+        }
+
+        Request::DismissDrift { preference_key } => {
+            crate::dbg!("dismiss_drift", "key={}", preference_key);
+            let mut pending = load_pending_drifts(&state.db).await;
+            let found = pending
+                .iter()
+                .position(|d| d.preference_key == preference_key);
+            if let Some(idx) = found {
+                pending.remove(idx);
+                let _ = save_pending_drifts(&state.db, &pending).await;
+                Response::ok(serde_json::json!({ "dismissed": true, "key": preference_key }))
+            } else {
+                Response::err(format!(
+                    "drift '{}' not found in pending list",
+                    preference_key
+                ))
+            }
+        }
+
         Request::Query { aql } => {
             crate::dbg!("query", "{}", aql.trim());
             match state.db.execute(aql).await {
@@ -1344,6 +1531,25 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             }
         }
     }
+}
+
+/// Load pending drift signals from Aurora facts.
+async fn load_pending_drifts(db: &Aurora) -> Vec<crate::eu::drift::DriftSignal> {
+    match crate::memory::facts::fetch_fact(db, "drift_signals:pending").await {
+        Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Save pending drift signals to Aurora facts.
+async fn save_pending_drifts(
+    db: &Aurora,
+    pending: &[crate::eu::drift::DriftSignal],
+) -> Result<(), String> {
+    let json = serde_json::to_string(pending).map_err(|e| e.to_string())?;
+    crate::memory::facts::upsert_fact_str(db, "drift_signals:pending", &json)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn home_dir_string() -> Result<String, String> {

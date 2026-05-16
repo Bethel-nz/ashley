@@ -1,19 +1,22 @@
-import { useKeyboard } from "@opentui/solid";
-import { Show } from "solid-js";
-import { TextAttributes } from "@opentui/core";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
+import { Show, createMemo } from "solid-js";
 import { ChatPanel } from "./components/ChatPanel";
 import { InputPanel } from "./components/InputPanel";
 import { Inspector, TABS } from "./components/Inspector";
 import { ApprovalDialog } from "./components/ApprovalDialog";
+import { KeyHint, StatPill, StatusLight, UI } from "./components/ui";
 import { useTui } from "./context";
-import { fmtPct } from "./utils";
+import { fmtPct, truncate } from "./utils";
 
 export function App() {
 	const { state, actions, startSession } = useTui();
+	const dims = useTerminalDimensions();
+	const compact = createMemo(() => dims().width < 96);
+	const narrow = createMemo(() => dims().width < 72);
 
 	const model = () => {
 		const raw = state.model || "openai/gpt-oss-120b";
-		return raw.replace(/^openai\//, "").replace(/^meta-llama\//, "");
+		return truncate(raw.replace(/^openai\//, "").replace(/^meta-llama\//, ""), compact() ? 18 : 28);
 	};
 
 	const turn = () => state.messages.filter((msg) => msg.role === "user").length;
@@ -63,42 +66,35 @@ export function App() {
 			flexDirection="column"
 			width="100%"
 			height="100%"
-			backgroundColor="#000000"
+			backgroundColor={UI.bg}
 			position="relative"
 		>
 			{/* Top status. Keep borders off height-1 rows; OpenTUI counts borders as real cells. */}
 			<box 
 				flexDirection="row" 
-				justifyContent="spaceBetween" 
 				paddingX={2}
-				backgroundColor="#000000"
+				backgroundColor={UI.bg}
 				height={2}
 				alignItems="center"
 			>
 				<box flexDirection="row" gap={1}>
-					<text color="#FFFFFF"><strong>{"ASHLEY"}</strong></text>
-					<text color="#737373">{"|"}</text>
-					<text color="#FFFFFF">{`turn ${turn()}`}</text>
-					<text color="#737373">{"|"}</text>
-					<text color="#737373">{model()}</text>
+					<StatusLight active={state.isGenerating} />
+					<text fg={UI.text}><strong>{"ASHLEY"}</strong></text>
+					<text fg={UI.faint}>{"|"}</text>
+					<text fg={UI.text}>{`turn ${turn()}`}</text>
+					<Show when={!narrow()}>
+						<text fg={UI.faint}>{"|"}</text>
+						<text fg={UI.muted}>{model()}</text>
+					</Show>
 				</box>
+				<box flexGrow={1} />
 				<box flexDirection="row" gap={1}>
-					<box flexDirection="row">
-						<text color="#737373" attributes={TextAttributes.DIM}>{"EU="}</text>
-						<text color="#FFFFFF">{fmtPct(state.metrics.eu)}</text>
-					</box>
-					<box flexDirection="row">
-						<text color="#737373" attributes={TextAttributes.DIM}>{"val="}</text>
-						<text color="#FFFFFF">{fmtPct(state.metrics.valence)}</text>
-					</box>
-					<box flexDirection="row">
-						<text color="#737373" attributes={TextAttributes.DIM}>{"aro="}</text>
-						<text color="#FFFFFF">{fmtPct(state.metrics.arousal)}</text>
-					</box>
-					<box flexDirection="row">
-						<text color="#737373" attributes={TextAttributes.DIM}>{"C_int="}</text>
-						<text color="#FFFFFF">{state.metrics.cInt.toFixed(2)}</text>
-					</box>
+					<StatPill label="EU" value={fmtPct(state.metrics.eu)} tone={state.metrics.eu > 0.15 ? "good" : "normal"} />
+					<Show when={!compact()}>
+						<StatPill label="val" value={fmtPct(state.metrics.valence)} />
+						<StatPill label="aro" value={fmtPct(state.metrics.arousal)} />
+					</Show>
+					<StatPill label="C" value={state.metrics.cInt.toFixed(2)} />
 				</box>
 			</box>
 
@@ -108,11 +104,9 @@ export function App() {
 			<box
 				flexDirection="column"
 				width="100%"
-				flexBasis="0"
+				flexBasis={0}
 				flexGrow={state.inspectorVisible ? 7 : 1}
 				minHeight={0}
-				borderBottom={state.inspectorVisible ? true : undefined}
-				borderColor="#737373"
 			>
 				<ChatPanel />
 				<InputPanel />
@@ -121,7 +115,7 @@ export function App() {
 			{/* Inspector — 3/10 of remaining rows. minHeight=0 lets the inner
 			    scrollbox actually scroll instead of inflating its parent. */}
 			<Show when={state.inspectorVisible}>
-				<box flexDirection="column" flexBasis="0" flexGrow={3} minHeight={0}>
+				<box flexDirection="column" flexBasis={0} flexGrow={3} minHeight={0}>
 					<Inspector />
 				</box>
 			</Show>
@@ -129,34 +123,32 @@ export function App() {
 			{/* Bottom keybar */}
 			<box 
 				flexDirection="row" 
-				justifyContent="spaceBetween" 
 				paddingX={2} 
-				backgroundColor="#000000"
+				backgroundColor={UI.bg}
 				height={2}
 				alignItems="center"
-				borderTop
-				borderColor="#202020"
 			>
-				<box flexDirection="row" gap={2}>
-					<box flexDirection="row" gap={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{"^b"}</text>
-						<text color="#FFFFFF">{state.inspectorVisible ? "hide" : "show"}</text>
-					</box>
-					{TABS.map(t => (
-						<box flexDirection="row" gap={1}>
-							<text color="#737373" attributes={TextAttributes.DIM}>{`^${t.key}`}</text>
-							<text color="#FFFFFF">{t.label}</text>
-						</box>
-					))}
-					<box flexDirection="row" gap={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{"^g"}</text>
-						<text color="#FFFFFF">{"greet"}</text>
-					</box>
+				<box flexDirection="row" gap={narrow() ? 1 : 2}>
+					<KeyHint combo="^b" label={state.inspectorVisible ? "hide" : "show"} />
+					<Show
+						when={!compact()}
+						fallback={<KeyHint combo={`^${TABS.find((t) => t.id === state.inspectorTab)?.key ?? "s"}`} label={state.inspectorTab} />}
+					>
+						{TABS.map((t) => (
+							<KeyHint combo={`^${t.key}`} label={t.label} />
+						))}
+					</Show>
+					<Show when={!narrow()}>
+						<KeyHint combo="^g" label="greet" />
+					</Show>
 				</box>
-				<box flexDirection="row" gap={2}>
-					<text color="#737373">{`idle in ${state.idle.nextFire}`}</text>
-					<text color="#737373">{planProgress()}</text>
-					<text color="#FFFFFF" attributes={TextAttributes.BLINK}>{"█"}</text>
+				<box flexGrow={1} />
+				<box flexDirection="row" gap={narrow() ? 1 : 2}>
+					<Show when={!narrow()}>
+						<text fg={UI.muted}>{`idle ${state.idle.nextFire}`}</text>
+					</Show>
+					<text fg={UI.muted}>{truncate(planProgress(), narrow() ? 14 : 22)}</text>
+					<StatusLight active={state.isGenerating} />
 				</box>
 			</box>
 

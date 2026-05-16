@@ -12,3 +12,4 @@ ashley-agent/.env
 ashley-agent/.env.*
 !ashley-agent/.env.example
 /ashley-agent/bun.lock
+extras/minutes/

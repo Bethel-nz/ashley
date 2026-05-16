@@ -1,7 +1,7 @@
 import { Show, For } from "solid-js";
 import { useTui } from "../context";
 import { useKeyboard } from "@opentui/solid";
-import { TextAttributes } from "@opentui/core";
+import { UI } from "./ui";
 
 export function ApprovalDialog() {
 	const { state, actions } = useTui();
@@ -23,33 +23,33 @@ export function ApprovalDialog() {
 			<box
 				flexDirection="column"
 				border
-				borderColor="#FFFFFF"
+				borderColor={UI.warn}
 				padding={1}
 				gap={1}
 				position="absolute"
 				top="35%"
 				left="20%"
 				right="20%"
-				backgroundColor="#000000"
+				backgroundColor={UI.bg}
 			>
 				<box flexDirection="row" gap={1} alignItems="center">
-					<text color="#FFFFFF">
+					<text fg={UI.warn}>
 						<strong>{"APPROVAL REQUIRED"}</strong>
 					</text>
-					<text color="#737373" attributes={TextAttributes.DIM}>
+					<text fg={UI.muted}>
 						{state.pendingApproval?.name}
 					</text>
 				</box>
 
 				<Show when={state.pendingApproval?.input}>
-					<box flexDirection="column" gap={0} paddingLeft={2} borderLeft borderColor="#737373">
+					<box flexDirection="column" gap={0} paddingLeft={2} borderColor={UI.border}>
 						<For
 							each={Object.entries(state.pendingApproval?.input ?? {})}
 						>
 							{([key, value]) => (
 								<box flexDirection="row" gap={1}>
-									<text color="#737373" attributes={TextAttributes.DIM}>{key}:</text>
-									<text color="#FFFFFF" wrap="wrap">
+									<text fg={UI.muted}>{key}:</text>
+									<text fg={UI.text}>
 										{JSON.stringify(value).slice(0, 100)}
 									</text>
 								</box>
@@ -64,22 +64,22 @@ export function ApprovalDialog() {
 						flexDirection="row"
 						gap={1}
 						paddingX={1}
-						backgroundColor="#202020"
+						backgroundColor={UI.panelRaised}
 						onMouseDown={() => actions.resolveApproval(true)}
 					>
-						<text color="#FFFFFF"><strong>{"[Y]"}</strong></text>
-						<text color="#FFFFFF">{"Approve"}</text>
+						<text fg={UI.good}><strong>{"[Y]"}</strong></text>
+						<text fg={UI.text}>{"Approve"}</text>
 					</box>
 					<box
 						focusable
 						flexDirection="row"
 						gap={1}
 						paddingX={1}
-						backgroundColor="#202020"
+						backgroundColor={UI.panelRaised}
 						onMouseDown={() => actions.resolveApproval(false)}
 					>
-						<text color="#FFFFFF"><strong>{"[N]"}</strong></text>
-						<text color="#FFFFFF">{"Deny"}</text>
+						<text fg={UI.bad}><strong>{"[N]"}</strong></text>
+						<text fg={UI.text}>{"Deny"}</text>
 					</box>
 				</box>
 			</box>

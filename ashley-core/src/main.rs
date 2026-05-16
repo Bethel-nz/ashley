@@ -8,6 +8,7 @@ mod ipc;
 mod memory;
 mod presence;
 mod provider;
+mod telemetry;
 mod vision;
 mod worker;
 
@@ -80,13 +81,16 @@ async fn main() -> Result<()> {
 
     // Build AppState FIRST so hooks worker can push events through conn_tx.
     // conn_tx starts as None (no client connected) — hooks push is a no-op until IPC connects.
+    let (telemetry_tx, _) = tokio::sync::broadcast::channel(32);
     let state = Arc::new(AppState {
         db: db.clone(),
         memvid: Arc::clone(&memvid),
         watch_active: crate::vision::watcher::make_watch_flag(),
         conn_tx: Mutex::new(None),
+        telemetry_tx,
         data_dir: data_dir.clone(),
     });
+    telemetry::spawn_core_telemetry(Arc::clone(&state));
 
     // Aurora WorkerSystem — durable job queue with persistence + retry
     let workers = Arc::new(WorkerSystem::new(WorkerConfig {
@@ -96,52 +100,126 @@ async fn main() -> Result<()> {
         cleanup_interval_seconds: 3600,
     })?);
 
-    // Register summarizer handler
+    // --- REACTIVE QUERIES: Event-driven background workers ---
+    // Aurora's PubSub delivers change events in ~12µs (push-based delta matching).
+    // We replace polling-based triggers for summarizer + consolidation with reactive
+    // listeners on the conversation_turns collection. Hooks remain timer-based since
+    // presence checks are inherently periodic.
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Shared counters for debounced reactive triggers
+    let pending_summarize = Arc::new(AtomicUsize::new(0));
+    let pending_consolidate = Arc::new(AtomicUsize::new(0));
+
+    // 1. Reactive summarizer: listens for new conversation_turns inserts
     {
         let db = state.db.clone();
         let memvid = Arc::clone(&state.memvid);
         let model = model.clone();
         let provider = provider.clone();
         let workers_cap = Arc::clone(&workers);
+        let counter = Arc::clone(&pending_summarize);
 
-        workers
-            .register_handler("summarize_turns", move |_job| {
-                let db = db.clone();
-                let memvid = Arc::clone(&memvid);
-                let model = model.clone();
-                let provider = provider.clone();
-                let workers = Arc::clone(&workers_cap);
+        tokio::spawn(async move {
+            let mut listener = db.listen("conversation_turns");
+            loop {
+                match listener.recv().await {
+                    Ok(event) => {
+                        // Only react to insert events
+                        if event.change_type.to_string() == "Insert" {
+                            let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            // Debounce: run summarizer every 5 new turns or on first insert after idle
+                            if count >= 5 {
+                                counter.store(0, Ordering::SeqCst);
+                                let mut mv = memvid.lock().await;
+                                if let Err(e) =
+                                    worker::summarizer::run_once(&db, &mut mv, &provider, &model)
+                                        .await
+                                {
+                                    eprintln!("reactive summarizer error: {e}");
+                                }
+                                if let Err(e) =
+                                    worker::journal::run_journal(&db, &mut mv, &provider, &model)
+                                        .await
+                                {
+                                    eprintln!("reactive journal error: {e}");
+                                }
+                                crate::dbg!(
+                                    "reactive:summarize",
+                                    "triggered after {} inserts",
+                                    count
+                                );
+                                drop(mv);
 
-                async move {
-                    crate::dbg!("worker:summarize", "running");
-                    let mut mv = memvid.lock().await;
-                    if let Err(e) =
-                        worker::summarizer::run_once(&db, &mut mv, &provider, &model).await
-                    {
-                        eprintln!("summarizer error: {e}");
+                                // Also schedule a fallback timer job in case no more turns arrive
+                                let next =
+                                    Job::new("summarize_turns").with_timeout(120).scheduled_at(
+                                        chrono::Utc::now() + chrono::Duration::minutes(10),
+                                    );
+                                let _ = workers_cap.enqueue(next).await;
+                            }
+                        }
                     }
-
-                    // Also attempt journal entry (it safely bails if too early or already done)
-                    if let Err(e) =
-                        worker::journal::run_journal(&db, &mut mv, &provider, &model).await
-                    {
-                        eprintln!("journal worker error: {e}");
+                    Err(e) => {
+                        eprintln!("reactive listener error: {e}");
+                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
                     }
-
-                    let next = Job::new("summarize_turns")
-                        .with_timeout(120)
-                        .scheduled_at(chrono::Utc::now() + chrono::Duration::minutes(5));
-                    if let Err(e) = workers.enqueue(next).await {
-                        eprintln!("summarizer re-enqueue error: {e}");
-                    }
-                    crate::dbg!("worker:summarize", "done, next run in 5 min");
-                    Ok(())
                 }
-            })
-            .await;
+            }
+        });
     }
 
-    // Register hooks handler — passes AppState so hooks can push events to TypeScript.
+    // 2. Reactive consolidation: listens for new conversation_turns inserts
+    {
+        let db = state.db.clone();
+        let workers_cap = Arc::clone(&workers);
+        let counter = Arc::clone(&pending_consolidate);
+
+        tokio::spawn(async move {
+            let mut listener = db.listen("conversation_turns");
+            loop {
+                match listener.recv().await {
+                    Ok(event) => {
+                        if event.change_type.to_string() == "Insert" {
+                            let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                            // Debounce: run consolidation every 10 new turns
+                            if count >= 10 {
+                                counter.store(0, Ordering::SeqCst);
+                                let config = worker::consolidation::ConsolidationConfig::default();
+                                match worker::consolidation::run_consolidation(&db, &config).await {
+                                    Ok(report) => {
+                                        crate::dbg!(
+                                            "reactive:consolidation",
+                                            "processed={} reinforced={} created={} pruned={} engagement={:.2}",
+                                            report.episodes_processed,
+                                            report.patterns_reinforced,
+                                            report.patterns_created,
+                                            report.patterns_pruned,
+                                            report.engagement_score,
+                                        );
+                                    }
+                                    Err(e) => eprintln!("reactive consolidation error: {e}"),
+                                }
+                                let next = Job::new("consolidate_memory")
+                                    .with_timeout(300)
+                                    .scheduled_at(
+                                        chrono::Utc::now() + chrono::Duration::minutes(15),
+                                    );
+                                let _ = workers_cap.enqueue(next).await;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("reactive listener error: {e}");
+                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    // 3. Hooks handler — timer-based (presence checks are periodic)
     {
         let state_hook = Arc::clone(&state);
         let workers_call = Arc::clone(&workers);
@@ -168,44 +246,7 @@ async fn main() -> Result<()> {
             .await;
     }
 
-    // Register consolidation worker — episodic → semantic distillation
-    {
-        let db_consol = state.db.clone();
-        let workers_cap = Arc::clone(&workers);
-
-        workers
-            .register_handler("consolidate_memory", move |_job| {
-                let db = db_consol.clone();
-                let workers = Arc::clone(&workers_cap);
-
-                async move {
-                    let config = worker::consolidation::ConsolidationConfig::default();
-                    match worker::consolidation::run_consolidation(&db, &config).await {
-                        Ok(report) => {
-                            crate::dbg!(
-                                "worker:consolidation",
-                                "processed={} reinforced={} created={} pruned={}",
-                                report.episodes_processed,
-                                report.patterns_reinforced,
-                                report.patterns_created,
-                                report.patterns_pruned
-                            );
-                        }
-                        Err(e) => eprintln!("consolidation error: {e}"),
-                    }
-
-                    let next = Job::new("consolidate_memory")
-                        .with_timeout(300)
-                        .scheduled_at(chrono::Utc::now() + chrono::Duration::minutes(5));
-                    if let Err(e) = workers.enqueue(next).await {
-                        eprintln!("consolidation re-enqueue error: {e}");
-                    }
-                    Ok(())
-                }
-            })
-            .await;
-    }
-
+    // Seed initial timer-based fallback jobs in case reactive triggers are slow
     workers
         .enqueue(Job::new("summarize_turns").with_timeout(120))
         .await?;

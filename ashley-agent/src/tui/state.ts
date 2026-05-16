@@ -24,10 +24,24 @@ export type PlanStep = {
 	id: string;
 	tool: string;
 	args: string;
+	result?: string;
 	status: "pending" | "running" | "done" | "skipped" | "failed";
 	deps: string[];
 	ms?: number;
 	reason?: string;
+	executedAt?: string;
+	inputJson?: string;
+	resultJson?: string | null;
+};
+
+export type PlanRun = {
+	id: string;
+	title: string;
+	name?: string;
+	status: string;
+	createdAt: string;
+	live: boolean;
+	steps: PlanStep[];
 };
 
 export type RecallEpisode = {
@@ -70,6 +84,15 @@ export type PromptLayer = {
 	note: string;
 };
 
+export type CoreTelemetrySnapshot = {
+	metrics?: Partial<TuiState["metrics"]>;
+	prototypes?: Array<{ name: string; sim: number }>;
+	closest_prototype?: string;
+	closestPrototype?: string;
+	features?: Array<{ k: string; v: number }>;
+	patterns?: LearnedPattern[];
+};
+
 export type TuiState = {
 	mode: "idle" | "listening" | "thinking" | "speaking";
 	inspectorTab: "state" | "plan" | "memory" | "tools" | "idle" | "prompt";
@@ -106,9 +129,13 @@ export type TuiState = {
 	currentPlan: {
 		id: string;
 		title: string;
+		status: string;
+		createdAt: string;
 		steps: PlanStep[];
 		live: boolean;
 	};
+	planHistory: PlanRun[];
+	selectedPlanId: string;
 	recall: RecallEpisode[];
 	patterns: LearnedPattern[];
 	toolLog: ToolLogEntry[];
@@ -158,9 +185,13 @@ const initialState: TuiState = {
 	currentPlan: {
 		id: "none",
 		title: "no plan this turn",
+		status: "idle",
+		createdAt: "",
 		live: true,
 		steps: [],
 	},
+	planHistory: [],
+	selectedPlanId: "",
 	recall: [],
 	patterns: [],
 	toolLog: [],
@@ -317,9 +348,12 @@ export function createTuiState() {
 			setState("currentPlan", {
 				id: "none",
 				title: "no plan this turn",
+				status: "idle",
+				createdAt: "",
 				live: true,
 				steps: [],
 			});
+			setState("selectedPlanId", "");
 		},
 
 		startToolCall(name: string, input: Record<string, unknown>) {
@@ -359,15 +393,19 @@ export function createTuiState() {
 			setState("currentPlan", {
 				id: typeof input.name === "string" ? input.name : "plan",
 				title: typeof input.goal === "string" ? input.goal : "running plan",
+				status: "pending",
+				createdAt: new Date().toISOString(),
 				live: true,
 				steps: rawSteps.map((raw: any) => ({
 					id: String(raw.step_id ?? "?"),
 					tool: String(raw.tool ?? "unknown"),
 					args: summarizePlanArgs(raw.input),
+					inputJson: safeStringify(raw.input),
 					status: "pending" as const,
 					deps: Array.isArray(raw.depends_on) ? raw.depends_on.map(String) : [],
 				})),
 			});
+			setState("selectedPlanId", "");
 		},
 
 		updateCurrentPlanFromResult(result: unknown) {
@@ -386,16 +424,21 @@ export function createTuiState() {
 						if (existing) {
 							existing.status = status;
 							if (step.tool) existing.tool = String(step.tool);
+							existing.result = summarizePlanArgs(step.result);
+							existing.resultJson = safeStringify(step.result);
 							continue;
 						}
 						s.currentPlan.steps.push({
 							id,
 							tool: String(step.tool ?? "unknown"),
 							args: summarizePlanArgs(step.result),
+							result: summarizePlanArgs(step.result),
+							resultJson: safeStringify(step.result),
 							status,
 							deps: [],
 						});
 					}
+					upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
 				}),
 			);
 		},
@@ -405,16 +448,17 @@ export function createTuiState() {
 				setState("currentPlan", {
 					id: event.planId,
 					title: event.goal || "running plan",
+					status: "running",
+					createdAt: new Date().toISOString(),
 					live: true,
-					steps: event.steps.map((step) => ({
-						id: step.step_id,
-						tool: step.tool,
-						args: summarizePlanArgs(parseMaybeJson(step.input_json)),
-						status: normalizePlanStatus(step.status),
-						deps: step.depends_on,
-						reason: undefined,
-					})),
+					steps: event.steps.map(planStepFromExecutor),
 				});
+				setState("selectedPlanId", "");
+				setState(
+					produce((s) => {
+						upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
+					}),
+				);
 				return;
 			}
 
@@ -423,6 +467,7 @@ export function createTuiState() {
 					produce((s) => {
 						s.currentPlan.id = event.planId;
 						s.currentPlan.live = true;
+						s.currentPlan.status = "running";
 						const existing = s.currentPlan.steps.find((step) => step.id === event.stepId);
 						const status = normalizePlanStatus(event.status);
 						if (existing) {
@@ -430,17 +475,25 @@ export function createTuiState() {
 							existing.tool = event.tool;
 							if (event.durationMs !== undefined) existing.ms = event.durationMs;
 							if (event.reason) existing.reason = event.reason;
+							if (event.resultJson !== undefined) {
+								existing.resultJson = event.resultJson;
+								existing.result = summarizePlanArgs(parseMaybeJson(event.resultJson ?? ""));
+							}
+							upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
 							return;
 						}
 						s.currentPlan.steps.push({
 							id: event.stepId,
 							tool: event.tool,
 							args: summarizePlanArgs(parseMaybeJson(event.resultJson ?? "")),
+							result: summarizePlanArgs(parseMaybeJson(event.resultJson ?? "")),
+							resultJson: event.resultJson ?? null,
 							status,
 							deps: [],
 							ms: event.durationMs,
 							reason: event.reason,
 						});
+						upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
 					}),
 				);
 				return;
@@ -450,23 +503,41 @@ export function createTuiState() {
 				produce((s) => {
 					s.currentPlan.id = event.planId;
 					s.currentPlan.live = true;
+					s.currentPlan.status = event.status;
 					for (const step of event.steps) {
 						const existing = s.currentPlan.steps.find((item) => item.id === step.step_id);
 						const status = normalizePlanStatus(step.status);
 						if (existing) {
 							existing.status = status;
+							existing.resultJson = step.result_json ?? null;
+							existing.result = summarizePlanArgs(parseMaybeJson(step.result_json ?? ""));
 						} else {
-							s.currentPlan.steps.push({
-								id: step.step_id,
-								tool: step.tool,
-								args: summarizePlanArgs(parseMaybeJson(step.input_json)),
-								status,
-								deps: step.depends_on,
-							});
+							s.currentPlan.steps.push(planStepFromExecutor(step));
 						}
+					}
+					upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
+				}),
+			);
+		},
+
+		setPlanHistoryFromCore(plans: unknown) {
+			if (!Array.isArray(plans)) return;
+			const runs = plans
+				.map(planRunFromCore)
+				.filter((run): run is PlanRun => !!run)
+				.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+				.slice(0, 12);
+			setState(
+				produce((s) => {
+					for (const run of runs.reverse()) {
+						upsertPlanHistory(s, run);
 					}
 				}),
 			);
+		},
+
+		selectPlanRun(id: string) {
+			setState("selectedPlanId", id);
 		},
 
 		setVoiceEnabled(value: boolean) {
@@ -497,6 +568,59 @@ export function createTuiState() {
 			setState("metrics", (m) => ({ ...m, ...metrics }));
 		},
 
+		applyTelemetrySnapshot(snapshot: unknown) {
+			if (!snapshot || typeof snapshot !== "object") return;
+			const data = snapshot as CoreTelemetrySnapshot;
+			if (data.metrics && typeof data.metrics === "object") {
+				const metrics = sanitizeMetrics(data.metrics);
+				setState("metrics", (m) => ({ ...m, ...metrics }));
+			}
+			if (Array.isArray(data.prototypes)) {
+				setState("prototypes", data.prototypes.filter(isPrototype).slice(0, 8));
+			}
+			const closest = data.closestPrototype ?? data.closest_prototype;
+			if (typeof closest === "string") {
+				setState("closestPrototype", closest);
+			}
+			if (Array.isArray(data.features)) {
+				setState("features", data.features.filter(isFeature).slice(0, 12));
+			}
+			if (Array.isArray(data.patterns)) {
+				setState("patterns", data.patterns.filter(isLearnedPattern).slice(0, 8));
+			}
+		},
+
+		setRecallTelemetry(recall: unknown) {
+			if (!recall || typeof recall !== "object") {
+				setState("recall", []);
+				return;
+			}
+			const episodes = Array.isArray((recall as any).episodes)
+				? (recall as any).episodes
+				: [];
+			setState(
+				"recall",
+				episodes.slice(0, 8).map((episode: any, index: number) => ({
+					id: String(episode.session_id ?? `ep-${index + 1}`).slice(0, 10),
+					score: finiteNumber(episode.score, 1),
+					when: String(episode.timestamp ?? "").slice(0, 10) || "unknown",
+					preview: String(episode.text ?? "").replace(/\s+/g, " ").slice(0, 180),
+				})),
+			);
+		},
+
+		setPromptTelemetry(prompt: unknown) {
+			if (!prompt || typeof prompt !== "object") return;
+			const data = prompt as any;
+			setState("prompt", {
+				total: finiteNumber(data.total, 0),
+				budget: finiteNumber(data.budget, initialState.prompt.budget),
+				layers: Array.isArray(data.layers)
+					? data.layers.filter(isPromptLayer).slice(0, 12)
+					: [],
+			});
+		},
+
 		setTurn(turn: number) {
 			setState("turn", turn);
 		},
@@ -507,6 +631,66 @@ export function createTuiState() {
 	};
 
 	return { state, actions };
+}
+
+function sanitizeMetrics(metrics: Partial<TuiState["metrics"]>): Partial<TuiState["metrics"]> {
+	return {
+		...(typeof metrics.valence === "number" ? { valence: clamp(metrics.valence, -1, 1) } : {}),
+		...(typeof metrics.arousal === "number" ? { arousal: clamp(metrics.arousal, -1, 1) } : {}),
+		...(typeof metrics.cInt === "number" ? { cInt: clamp(metrics.cInt, 0, 1) } : {}),
+		...(typeof metrics.eu === "number" ? { eu: clamp(metrics.eu, -1, 1) } : {}),
+	};
+}
+
+function isPrototype(value: unknown): value is { name: string; sim: number } {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		typeof (value as any).name === "string" &&
+		typeof (value as any).sim === "number"
+	);
+}
+
+function isFeature(value: unknown): value is { k: string; v: number } {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		typeof (value as any).k === "string" &&
+		typeof (value as any).v === "number"
+	);
+}
+
+function isLearnedPattern(value: unknown): value is LearnedPattern {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		typeof (value as any).id === "string" &&
+		typeof (value as any).weight === "number" &&
+		["active", "aging", "pruning"].includes((value as any).decay) &&
+		typeof (value as any).episodes === "number" &&
+		typeof (value as any).accessed === "number" &&
+		typeof (value as any).desc === "string"
+	);
+}
+
+function isPromptLayer(value: unknown): value is PromptLayer {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		typeof (value as any).name === "string" &&
+		typeof (value as any).on === "boolean" &&
+		typeof (value as any).tokens === "number" &&
+		typeof (value as any).note === "string"
+	);
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function clamp(value: number, min: number, max: number): number {
+	if (!Number.isFinite(value)) return min;
+	return Math.min(max, Math.max(min, value));
 }
 
 export type TuiStore = ReturnType<typeof createTuiState>;
@@ -536,4 +720,75 @@ function normalizePlanStatus(status: unknown): PlanStep["status"] {
 	}
 	if (status === "completed") return "done";
 	return "pending";
+}
+
+function normalizePlanRunStatus(status: unknown): string {
+	return typeof status === "string" && status ? status : "unknown";
+}
+
+function planStepFromExecutor(step: any): PlanStep {
+	return {
+		id: String(step.step_id ?? "?"),
+		tool: String(step.tool ?? "unknown"),
+		args: summarizePlanArgs(parseMaybeJson(step.input_json)),
+		result: summarizePlanArgs(parseMaybeJson(step.result_json ?? "")),
+		status: normalizePlanStatus(step.status),
+		deps: Array.isArray(step.depends_on) ? step.depends_on.map(String) : [],
+		inputJson: typeof step.input_json === "string" ? step.input_json : safeStringify(step.input_json),
+		resultJson: typeof step.result_json === "string" ? step.result_json : step.result_json ?? null,
+		executedAt: typeof step.executed_at === "string" ? step.executed_at : undefined,
+	};
+}
+
+function planRunFromCore(value: unknown): PlanRun | null {
+	if (!value || typeof value !== "object") return null;
+	const data = value as any;
+	const id = typeof data.id === "string" ? data.id : "";
+	if (!id) return null;
+	return {
+		id,
+		name: typeof data.name === "string" ? data.name : undefined,
+		title: typeof data.goal === "string" && data.goal ? data.goal : typeof data.name === "string" ? data.name : "stored plan",
+		status: normalizePlanRunStatus(data.status),
+		createdAt: typeof data.created_at === "string" ? data.created_at : "",
+		live: false,
+		steps: Array.isArray(data.steps) ? data.steps.map(planStepFromExecutor) : [],
+	};
+}
+
+function currentPlanToRun(plan: TuiState["currentPlan"]): PlanRun {
+	return {
+		id: plan.id,
+		title: plan.title,
+		status: plan.status,
+		createdAt: plan.createdAt,
+		live: plan.live,
+		steps: plan.steps.map((step) => ({ ...step })),
+	};
+}
+
+function upsertPlanHistory(state: TuiState, run: PlanRun) {
+	if (!run.id || run.id === "none") return;
+	const existing = state.planHistory.findIndex((item) => item.id === run.id);
+	if (existing >= 0) {
+		state.planHistory[existing] = {
+			...state.planHistory[existing],
+			...run,
+			steps: run.steps,
+		};
+	} else {
+		state.planHistory.unshift(run);
+	}
+	state.planHistory.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+	state.planHistory = state.planHistory.slice(0, 12);
+}
+
+function safeStringify(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value === "string") return value;
+	try {
+		return JSON.stringify(value);
+	} catch {
+		return String(value);
+	}
 }

@@ -16,7 +16,7 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
             }
 
             define collection facts if not exists {
-                key:        String! @unique @indexed
+                key:        String! @unique
                 value_json: String!
             }
 
@@ -77,7 +77,7 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
             }
 
             define collection people if not exists {
-                name:         String! @unique @indexed
+                name:         String! @unique
                 display_name: String!
                 phone:        String
                 email:        String
@@ -86,7 +86,7 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
             }
 
             define collection tool_usage if not exists {
-                tool:       String! @unique @indexed
+                tool:       String! @unique
                 value_json: String!
             }
 
@@ -98,6 +98,11 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 fail_count:    Int!
                 created_at:    String! @indexed
                 last_used:     String!
+            }
+
+            define collection cognitive_params if not exists {
+                value_json:    String!
+                updated_at:    String!
             }
         }
     "#

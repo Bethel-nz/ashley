@@ -341,6 +341,24 @@ export async function runTui() {
 	// ── 3. Connect bridge and build runtime ─────────────────────────────────
 	const bridge = new AshleyBridge(socketPath);
 	await bridge.connect();
+	bridge.onPush((event) => {
+		if (event.op === "core_telemetry") {
+			actions.applyTelemetrySnapshot(event.data);
+		}
+		if (event.op === "core_telemetry_error" && event.data && typeof event.data === "object") {
+			const message = (event.data as any).message;
+			if (typeof message === "string") {
+				console.error(`[core:telemetry] ${message}`);
+			}
+		}
+	});
+
+	const telemetry = await bridge.send({ op: "get_core_telemetry" });
+	if (telemetry.ok) {
+		actions.applyTelemetrySnapshot(telemetry.data);
+	}
+
+	await loadPersistedPlanHistory();
 
 	await bridge.send({
 		op: "upsert_fact",
@@ -393,6 +411,10 @@ export async function runTui() {
 				loaded: event.loaded,
 			});
 		},
+		onTurnTelemetry: (event) => {
+			actions.setRecallTelemetry(event.recall);
+			actions.setPromptTelemetry(event.prompt);
+		},
 		// TUI owns the alt-screen — silence the reflective stdout indicator.
 		// The whole turn already shows as "thinking" in StatusPanel.
 		reflectiveProgress: { onStart() {}, onEnd() {} },
@@ -440,6 +462,27 @@ export async function runTui() {
 			return String((result as any).error).slice(0, 90);
 		}
 		return "done";
+	}
+
+	async function loadPersistedPlanHistory() {
+		try {
+			const listed = await bridge.send<any>({ op: "list_plans", status: "" });
+			if (!listed.ok || !Array.isArray(listed.data)) return;
+			const recent = [...listed.data]
+				.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))
+				.slice(0, 10);
+			const detailed = await Promise.all(
+				recent.map(async (plan: any) => {
+					const id = typeof plan.id === "string" ? plan.id : "";
+					if (!id) return plan;
+					const detail = await bridge.send<any>({ op: "get_plan", id });
+					return detail.ok ? detail.data : plan;
+				}),
+			);
+			actions.setPlanHistoryFromCore(detailed);
+		} catch (e: any) {
+			console.error(`[plans] failed to load history: ${e?.message ?? String(e)}`);
+		}
 	}
 
 	// ── 4. Health check (TUI-safe: returns data, never touches stdout) ──────

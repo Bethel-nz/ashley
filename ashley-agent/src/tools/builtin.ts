@@ -80,6 +80,49 @@ export function registerBuiltins(
 	});
 
 	registry.register({
+		name: "propose_tool",
+		description:
+			"Propose a new tool for Ashley to learn. Stores the spec in Aurora as a dry-run tool. " +
+			"The tool will be visible but only simulate until approved by the user. " +
+			"Only call this when the user explicitly asks for a new capability.",
+		input_schema: {
+			type: "object",
+			properties: {
+				name: {
+					type: "string",
+					description: "Unique tool name (snake_case).",
+				},
+				description: {
+					type: "string",
+					description: "What the tool does and when to use it.",
+				},
+				input_schema: {
+					type: "object",
+					description: "JSON Schema for the tool's input parameters.",
+				},
+				implementation_plan: {
+					type: "string",
+					description: "How the tool would be implemented (Rust + TypeScript).",
+				},
+			},
+			required: ["name", "description", "input_schema", "implementation_plan"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "propose_tool",
+				name: input.name,
+				description: input.description,
+				input_schema: input.input_schema,
+				implementation_plan: input.implementation_plan,
+			});
+			return resp.ok
+				? (resp.data ?? { status: "proposed", mode: "dry_run" })
+				: { error: resp.error };
+		},
+	});
+
+	registry.register({
 		name: "get_date_time",
 		description:
 			"Returns the current local date and time. Only call when the user asks for the date or time.",

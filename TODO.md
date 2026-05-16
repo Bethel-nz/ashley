@@ -76,6 +76,9 @@ This is non-trivial but should be planned before the codebase gets much larger �
 - [ ] `plan_and_run` plans are stored but never cleaned up — add a TTL or manual pruning
 - [ ] No streaming output for tool-heavy turns — user sees nothing until all tools complete. Consider a progress indicator.
 - [ ] `evaluate_own_response` is forced after `plan_and_run` but not after standalone tool use — extend enforcement or remove the asymmetry
+- [ ] Tool usage is still RPC-driven — add a reactive listener on `tool_usage` so success/error-rate updates can feed the core learning engine.
+- [ ] Tool repair loop — when a tool/error hash crosses a repeat-failure threshold, propose a repair or write/update a skill for that failure mode.
+- [ ] Plan executor telemetry — record tool usage and error hashes for DAG executor steps, not only direct ReAct calls.
 
 ---
 

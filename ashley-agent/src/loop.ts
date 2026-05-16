@@ -44,6 +44,15 @@ type ToolContextEvent = {
 	source: string;
 };
 
+type TurnTelemetryEvent = {
+	recall: unknown;
+	prompt: {
+		total: number;
+		budget: number;
+		layers: Array<{ name: string; on: boolean; tokens: number; note: string }>;
+	};
+};
+
 const TOOL_GROUP_PATTERNS: Array<[keyof typeof TOOL_GROUPS, RegExp]> = [
 	["memory", /\b(remember|recall|memory|chat history|conversation|correct|wrong|forget|fact|profile|you said|i said)\b/i],
 	["filesystem", /\b(file|folder|path|code|repo|read|write|edit|grep|search.*file|find.*file|log|csv|json|toml|md|rust|typescript|tsx?)\b/i],
@@ -111,6 +120,10 @@ function recommendedToolNames(output: unknown): string[] {
 		if (alt.tool) names.push(alt.tool);
 	}
 	return names;
+}
+
+function approxTokens(text: string): number {
+	return Math.ceil((text?.length ?? 0) / 4);
 }
 
 function loadedGroupNames(output: unknown): string[] {
@@ -221,6 +234,7 @@ interface AgentLoopOptions {
 	approve: ApprovalFn;
 	onToken?: (text: string) => void;
 	onToolContextChange?: (event: ToolContextEvent) => void;
+	onTurnTelemetry?: (event: TurnTelemetryEvent) => void;
 	validationMode?: "auto" | "off" | "always";
 	/**
 	 * Override the reflective module's progress reporter. Defaults to a stdout
@@ -315,6 +329,38 @@ export class AgentLoop {
 				{ role: "assistant", content: t.ashley_msg },
 			]);
 		}
+
+		// Load previously proposed tools from Aurora so they survive restarts.
+		// Dry-run tools are visible to the LLM but only simulate; live tools
+		// execute for real after user approval.
+		try {
+			const proposedResp = await this.opts.bridge.send<{
+				name: string;
+				description: string;
+				input_schema: any;
+				implementation_plan: string;
+				status: string;
+				proposed_at: string;
+				proposal_reasoning?: string;
+			}[]>({ op: "list_proposed_tools" });
+			if (proposedResp?.ok && proposedResp.data) {
+				for (const tool of proposedResp.data) {
+					if (tool.status === "rejected") continue;
+					this.opts.registry.registerProposed(
+						tool as any,
+						async () => ({
+							simulated: true,
+							implementation_plan: tool.implementation_plan,
+							message: `Dry-run simulation of proposed tool "${tool.name}". This tool has not been fully implemented yet.`,
+						}),
+					);
+					dbg("proposed_tool:loaded", { name: tool.name, status: tool.status });
+				}
+			}
+		} catch {
+			// Non-fatal — proposed tools are optional
+		}
+
 		dbg("prompt loaded", {
 			chars: this.basePrompt.length,
 			window_seeded: this.window.length / 2,
@@ -399,6 +445,45 @@ export class AgentLoop {
 			personalityBlock,
 			memoryBlock,
 		);
+		this.opts.onTurnTelemetry?.({
+			recall,
+			prompt: {
+				total: approxTokens(systemPrompt),
+				budget: 128000,
+				layers: [
+					{
+						name: "base prompt",
+						on: true,
+						tokens: approxTokens(this.basePrompt),
+						note: "core identity and operating rules",
+					},
+					{
+						name: "current time",
+						on: true,
+						tokens: 24,
+						note: "wall-clock context",
+					},
+					{
+						name: "core profile",
+						on: profileBlock.trim().length > 0,
+						tokens: approxTokens(profileBlock),
+						note: `${profileFacts.length} facts`,
+					},
+					{
+						name: "personality",
+						on: personalityBlock.trim().length > 0,
+						tokens: approxTokens(personalityBlock),
+						note: `${personalityObs.length} observations`,
+					},
+					{
+						name: "episodic memory",
+						on: memoryBlock.trim().length > 0,
+						tokens: approxTokens(memoryBlock),
+						note: `${recall.episodes?.length ?? 0} episodes, ${(recall as any).recent_turns?.length ?? 0} recent`,
+					},
+				],
+			},
+		});
 		// Trivial inputs see only the last 6 turns (3 user/assistant pairs).
 		// 72 turns of recent db.rs context is what makes "hi" look like "continue
 		// the db.rs thread" to the model.
@@ -572,6 +657,7 @@ export class AgentLoop {
 					toolsUsed.add(tc.name);
 					let output: any;
 					let success = false;
+					let errorMessage: string | undefined;
 					try {
 						output = await registry.dispatch(
 							tc.name,
@@ -581,6 +667,7 @@ export class AgentLoop {
 						success = true;
 					} catch (e) {
 						const errStr = String(e);
+						errorMessage = errStr;
 						// TOOL MANAGER INTERCEPTION — unknown tool redirect
 						if (errStr.includes("Unknown tool") && toolManager) {
 							const redirect = await toolManager.handleUnknownTool(
@@ -594,7 +681,9 @@ export class AgentLoop {
 					}
 					// Record usage asynchronously — non-blocking
 					if (toolManager) {
-						toolManager.recordUsage(tc.name, userMessage, success).catch(() => {});
+						toolManager
+							.recordUsage(tc.name, userMessage, success, errorMessage)
+							.catch(() => {});
 					}
 					dbg(`react:observe ${tc.name}`, output);
 					return { id: tc.id, name: tc.name, output };

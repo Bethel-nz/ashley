@@ -42,6 +42,12 @@ pub struct ConsolidationConfig {
     pub decay_threshold_turns: u64,
     /// Minimum weight below which a fact is pruned.
     pub prune_threshold: f32,
+    /// Engagement boost for retention (0.0 = no boost, 1.0 = max boost).
+    /// Higher engagement → slower decay (retain more).
+    pub engagement_retention_boost: f32,
+    /// Engagement boost for reinforcement (0.0 = no boost, 1.0 = max boost).
+    /// Higher engagement → stronger reinforcement.
+    pub engagement_reinforcement_boost: f32,
 }
 
 impl Default for ConsolidationConfig {
@@ -56,6 +62,8 @@ impl Default for ConsolidationConfig {
             decay_rate: 0.95,
             decay_threshold_turns: 50,
             prune_threshold: 0.05,
+            engagement_retention_boost: 0.3,
+            engagement_reinforcement_boost: 0.5,
         }
     }
 }
@@ -92,22 +100,35 @@ pub async fn run_consolidation(
             patterns_reinforced: 0,
             patterns_created: 0,
             patterns_pruned: 0,
+            engagement_score: 0.5,
+            effective_decay_rate: config.decay_rate,
+            drifts_detected: 0,
+            pending_drifts: vec![],
         });
     }
 
-    // 2. Chunk into episodes
+    // 1b. Compute engagement from recent turns
+    let engagement = crate::eu::cognitive::compute_engagement_score(&turns);
+
+    // 2. Adjust decay and reinforcement based on engagement
+    // High engagement → slower decay (retain more), stronger reinforcement
+    let engagement_retention = engagement * config.engagement_retention_boost;
+    let effective_decay_rate = config.decay_rate + (1.0 - config.decay_rate) * engagement_retention;
+    let engagement_reinforcement = 1.0 + engagement * config.engagement_reinforcement_boost;
+
+    // 3. Chunk into episodes
     let episodes = chunk_turns_into_episodes(&turns, config.episode_size);
 
-    // 3. Load existing learned patterns
+    // 4. Load existing learned patterns
     let mut existing = load_learned_patterns(db).await?;
 
-    // 3b. Global turn counter for interaction-volume-based decay
+    // 4b. Global turn counter for interaction-volume-based decay
     let current_turn_count = fetch_turn_count(db).await.unwrap_or(0);
 
     let mut reinforced = 0usize;
     let mut created = 0usize;
 
-    // 4. Process each episode
+    // 5. Process each episode
     for episode in &episodes {
         let text = format!("{}", episode); // Episode implements Display
         let embedding = engine.embed_text(&text);
@@ -116,10 +137,10 @@ pub async fn run_consolidation(
         let best_match = find_best_match(&embedding, &existing, config.similarity_threshold);
 
         if let Some((key, _similarity)) = best_match {
-            // Reinforce existing pattern
+            // Reinforce existing pattern (engagement-boosted)
             if let Some(pattern) = existing.get_mut(&key) {
-                pattern.weight =
-                    (pattern.weight + config.reinforcement_delta).min(config.max_weight);
+                let boosted_delta = config.reinforcement_delta * engagement_reinforcement;
+                pattern.weight = (pattern.weight + boosted_delta).min(config.max_weight);
                 pattern.access_count += 1;
                 pattern.last_accessed = now.to_rfc3339();
                 pattern.last_accessed_turn = current_turn_count;
@@ -150,14 +171,48 @@ pub async fn run_consolidation(
         }
     }
 
-    // 5. Decay old patterns (interaction-volume based — pauses during inactivity)
-    let pruned = decay_patterns(db, &mut existing, config, current_turn_count).await?;
+    // 6. Drift detection: check if user behavior contradicts established beliefs
+    let mut drift_monitor = crate::eu::drift::DriftMonitor::default();
+    let mut beliefs = std::collections::HashMap::new();
+    // Build beliefs from existing patterns (simplified: weight > 0.6 = "true")
+    for (key, pattern) in &existing {
+        let prob = if pattern.weight > 0.6 { 0.8 } else { 0.2 };
+        beliefs.insert(key.clone(), prob);
+    }
+    let new_drifts = drift_monitor.detect_drift(&turns, &beliefs);
+    let drifts_detected = new_drifts.len();
+
+    // Persist pending drifts so IPC handlers can confirm/dismiss them
+    if drifts_detected > 0 {
+        let pending = drift_monitor.pending_drifts();
+        if let Ok(json) = serde_json::to_string(&pending) {
+            let _ = crate::memory::facts::upsert_fact_str(db, "drift_signals:pending", &json).await;
+        }
+    }
+
+    // 7. Decay old patterns (engagement-adjusted + interaction-volume based)
+    let pruned = decay_patterns(
+        db,
+        &mut existing,
+        config,
+        current_turn_count,
+        effective_decay_rate,
+    )
+    .await?;
 
     Ok(ConsolidationReport {
         episodes_processed: episodes.len(),
         patterns_reinforced: reinforced,
         patterns_created: created,
         patterns_pruned: pruned,
+        engagement_score: engagement,
+        effective_decay_rate,
+        drifts_detected,
+        pending_drifts: drift_monitor
+            .pending_drifts()
+            .into_iter()
+            .cloned()
+            .collect(),
     })
 }
 
@@ -167,6 +222,14 @@ pub struct ConsolidationReport {
     pub patterns_reinforced: usize,
     pub patterns_created: usize,
     pub patterns_pruned: usize,
+    /// User engagement score during this consolidation cycle [0.0, 1.0].
+    pub engagement_score: f32,
+    /// Effective decay rate used (adjusted for engagement).
+    pub effective_decay_rate: f32,
+    /// Number of value drifts detected this cycle.
+    pub drifts_detected: usize,
+    /// Flagged drift signals awaiting confirmation.
+    pub pending_drifts: Vec<crate::eu::drift::DriftSignal>,
 }
 
 /// A group of consecutive conversation turns forming an episode.
@@ -267,6 +330,7 @@ async fn decay_patterns(
     patterns: &mut HashMap<String, LearnedPattern>,
     config: &ConsolidationConfig,
     current_turn_count: u64,
+    effective_decay_rate: f32,
 ) -> Result<usize> {
     let mut to_prune = Vec::new();
 
@@ -284,8 +348,9 @@ async fn decay_patterns(
         // Decay only after enough turns have passed without reinforcement.
         // If the user stops talking, current_turn_count stops growing and
         // turns_inactive freezes — decay pauses automatically.
+        // Engagement-adjusted decay rate: high engagement → slower decay.
         if turns_inactive >= config.decay_threshold_turns {
-            pattern.weight *= config.decay_rate;
+            pattern.weight *= effective_decay_rate;
             if pattern.weight < config.prune_threshold {
                 to_prune.push(key.clone());
             } else {

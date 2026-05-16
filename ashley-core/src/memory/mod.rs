@@ -1,4 +1,5 @@
 pub mod agenda;
+pub mod cognitive_params;
 pub mod commitments;
 pub mod facts;
 pub mod goals;

@@ -592,65 +592,6 @@ impl EmotionEngine {
     }
 
     /// Map prototype similarities to perceptron-ready features.
-    ///
-    /// Returns raw [-1, 1] values directly — the perceptron expects bipolar inputs
-    /// where neutral = 0, positive = +1, negative = -1. Do NOT scale to [0, 1].
-    ///
-    /// Feature vector: [valence, arousal, positive_sum, negative_sum, top_emotion_score]
-    pub fn to_perceptron_features(&self, text: &str) -> Vec<f32> {
-        let analysis = self.analyze_calibrated(text);
-        let evidence = emotional_evidence(&analysis.scores, DEFAULT_NEUTRAL_MARGIN);
-
-        let positive_labels = [
-            "joy",
-            "love",
-            "gratitude",
-            "excitement",
-            "admiration",
-            "amusement",
-            "approval",
-            "caring",
-            "curiosity",
-            "desire",
-            "optimism",
-            "pride",
-            "realization",
-            "relief",
-            "surprise",
-        ];
-        let positive_sum: f32 = positive_labels
-            .iter()
-            .map(|l| evidence.get(*l).unwrap_or(&0.0))
-            .sum::<f32>()
-            / positive_labels.len() as f32;
-
-        let negative_labels = [
-            "anger",
-            "annoyance",
-            "disappointment",
-            "disapproval",
-            "disgust",
-            "embarrassment",
-            "fear",
-            "grief",
-            "nervousness",
-            "remorse",
-            "sadness",
-        ];
-        let negative_sum: f32 = negative_labels
-            .iter()
-            .map(|l| evidence.get(*l).unwrap_or(&0.0))
-            .sum::<f32>()
-            / negative_labels.len() as f32;
-
-        vec![
-            analysis.valence.clamp(-1.0, 1.0),
-            analysis.arousal.clamp(-1.0, 1.0),
-            positive_sum.clamp(-1.0, 1.0),
-            negative_sum.clamp(-1.0, 1.0),
-            analysis.confidence.clamp(-1.0, 1.0),
-        ]
-    }
 
     pub fn global() -> &'static Self {
         ENGINE.get_or_init(Self::new)
@@ -811,18 +752,20 @@ mod tests {
     }
 
     #[test]
-    fn test_perceptron_features_bipolar_range() {
-        // Perceptron features are raw [-1, 1] — NOT scaled to [0, 1]
+    fn test_analysis_valence_in_range() {
+        // Valence and arousal should be in [-1, 1]
         let engine = EmotionEngine::new();
-        let features = engine.to_perceptron_features("whatever");
-        assert_eq!(features.len(), 5);
-        for f in features {
-            assert!(
-                f >= -1.0 && f <= 1.0,
-                "feature must be in [-1,1], got {}",
-                f
-            );
-        }
+        let analysis = engine.analyze_calibrated("whatever");
+        assert!(
+            analysis.valence >= -1.0 && analysis.valence <= 1.0,
+            "valence must be in [-1,1], got {}",
+            analysis.valence
+        );
+        assert!(
+            analysis.arousal >= -1.0 && analysis.arousal <= 1.0,
+            "arousal must be in [-1,1], got {}",
+            analysis.arousal
+        );
     }
 
     #[test]
@@ -964,34 +907,36 @@ mod tests {
     }
 
     #[test]
-    fn test_perceptron_scale_joy_vs_anger() {
+    fn test_valence_joy_vs_anger() {
         let engine = EmotionEngine::new();
-        // Pure joy should yield positive valence
-        let joy_features = engine.to_perceptron_features("I am so happy and excited!");
-        // Pure anger should yield negative valence
-        let anger_features = engine.to_perceptron_features("I am furious and enraged!");
+        let joy = engine.analyze_calibrated("I am so happy and excited!");
+        let anger = engine.analyze_calibrated("I am furious and enraged!");
 
         // With real BGE, joy should be clearly positive and anger clearly negative.
-        // With synthetic fallback, exact magnitudes vary; we just verify features are in range.
+        // With synthetic fallback, exact magnitudes vary; we just verify direction.
         if engine.use_real_bge {
             assert!(
-                joy_features[0] > 0.1,
+                joy.valence > 0.1,
                 "Joy valence should be positive, got {}",
-                joy_features[0]
+                joy.valence
             );
             assert!(
-                anger_features[0] < -0.1,
+                anger.valence < -0.1,
                 "Anger valence should be negative, got {}",
-                anger_features[0]
+                anger.valence
             );
         } else {
-            // Synthetic fallback: just verify features are well-formed [-1, 1]
-            for f in &joy_features {
-                assert!(*f >= -1.0 && *f <= 1.0, "joy feature out of range: {}", f);
-            }
-            for f in &anger_features {
-                assert!(*f >= -1.0 && *f <= 1.0, "anger feature out of range: {}", f);
-            }
+            // Synthetic fallback: just verify valence is in range
+            assert!(
+                joy.valence >= -1.0 && joy.valence <= 1.0,
+                "joy valence out of range: {}",
+                joy.valence
+            );
+            assert!(
+                anger.valence >= -1.0 && anger.valence <= 1.0,
+                "anger valence out of range: {}",
+                anger.valence
+            );
         }
     }
 

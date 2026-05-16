@@ -158,6 +158,7 @@ impl BanditLearner {
 
     /// Predict reward distribution for a given context.
     /// Returns (mean_reward, log_var_reward).
+    #[allow(dead_code)]
     pub fn predict_reward(&self, features: &[f32]) -> (f32, f32) {
         self.forward(features)
     }
@@ -217,7 +218,8 @@ impl BanditLearner {
         };
 
         let matched = self.event_history.iter().rev().find(|e| {
-            e.response == target_response && euclidean_distance(&new_event.features, &e.features) < 0.5
+            e.response == target_response
+                && euclidean_distance(&new_event.features, &e.features) < 0.5
         })?;
 
         Some(PreferencePair {
@@ -265,9 +267,21 @@ impl BanditLearner {
         let dmean_b = p - 1.0;
 
         // Backprop for preferred event
-        self.backward(&pair.preferred_features, &[dmean_a, 0.0], &h1_a, &h2_a, learning_rate);
+        self.backward(
+            &pair.preferred_features,
+            &[dmean_a, 0.0],
+            &h1_a,
+            &h2_a,
+            learning_rate,
+        );
         // Backprop for dispreferred event
-        self.backward(&pair.dispreferred_features, &[dmean_b, 0.0], &h1_b, &h2_b, learning_rate);
+        self.backward(
+            &pair.dispreferred_features,
+            &[dmean_b, 0.0],
+            &h1_b,
+            &h2_b,
+            learning_rate,
+        );
 
         // Update slow-moving prior
         self.update_prior();
@@ -319,14 +333,7 @@ impl BanditLearner {
         (h1, h2, out)
     }
 
-    fn backward(
-        &mut self,
-        x: &[f32],
-        d_out: &[f32],
-        h1: &[f32],
-        h2: &[f32],
-        lr: f32,
-    ) {
+    fn backward(&mut self, x: &[f32], d_out: &[f32], h1: &[f32], h2: &[f32], lr: f32) {
         let x = pad_features(x);
 
         // --- Output layer ---
@@ -343,9 +350,7 @@ impl BanditLearner {
         }
         for k in 0..OUTPUT_DIM {
             let task_grad = d_out[k];
-            let ewc_grad = -self.ewc_lambda
-                * self.fisher_b3[k]
-                * (self.b3[k] - self.prior_b3[k]);
+            let ewc_grad = -self.ewc_lambda * self.fisher_b3[k] * (self.b3[k] - self.prior_b3[k]);
             self.b3[k] += lr * (task_grad + ewc_grad);
         }
 
@@ -355,9 +360,8 @@ impl BanditLearner {
             if h2[j] > 0.0 {
                 let dz2 = dh2[j];
                 let task_grad_b2 = dz2;
-                let ewc_grad_b2 = -self.ewc_lambda
-                    * self.fisher_b2[j]
-                    * (self.b2[j] - self.prior_b2[j]);
+                let ewc_grad_b2 =
+                    -self.ewc_lambda * self.fisher_b2[j] * (self.b2[j] - self.prior_b2[j]);
                 self.b2[j] += lr * (task_grad_b2 + ewc_grad_b2);
                 for i in 0..HIDDEN1_DIM {
                     let task_grad = dz2 * h1[i];
@@ -375,9 +379,8 @@ impl BanditLearner {
             if h1[j] > 0.0 {
                 let dz1 = dh1[j];
                 let task_grad_b1 = dz1;
-                let ewc_grad_b1 = -self.ewc_lambda
-                    * self.fisher_b1[j]
-                    * (self.b1[j] - self.prior_b1[j]);
+                let ewc_grad_b1 =
+                    -self.ewc_lambda * self.fisher_b1[j] * (self.b1[j] - self.prior_b1[j]);
                 self.b1[j] += lr * (task_grad_b1 + ewc_grad_b1);
                 for i in 0..INPUT_DIM {
                     let task_grad = dz1 * x[i];
@@ -385,68 +388,6 @@ impl BanditLearner {
                         * self.fisher_w1[i * HIDDEN1_DIM + j]
                         * (self.w1[i * HIDDEN1_DIM + j] - self.prior_w1[i * HIDDEN1_DIM + j]);
                     self.w1[i * HIDDEN1_DIM + j] += lr * (task_grad + ewc_grad);
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Fisher diagonal update (must be called AFTER backward with task gradients)
-    // ------------------------------------------------------------------
-
-    fn update_fisher(&mut self, x: &[f32], d_out: &[f32], h1: &[f32], h2: &[f32]) {
-        let x = pad_features(x);
-        let gamma = self.fisher_decay;
-
-        // Output layer Fisher
-        for i in 0..HIDDEN2_DIM {
-            for k in 0..OUTPUT_DIM {
-                let grad = d_out[k] * h2[i];
-                let idx = i * OUTPUT_DIM + k;
-                self.fisher_w3[idx] = gamma * self.fisher_w3[idx] + (1.0 - gamma) * grad * grad;
-            }
-        }
-        for k in 0..OUTPUT_DIM {
-            let grad = d_out[k];
-            self.fisher_b3[k] = gamma * self.fisher_b3[k] + (1.0 - gamma) * grad * grad;
-        }
-
-        // Hidden layer 2 Fisher
-        let mut dh2 = vec![0.0f32; HIDDEN2_DIM];
-        for i in 0..HIDDEN2_DIM {
-            for k in 0..OUTPUT_DIM {
-                dh2[i] += d_out[k] * self.w3[i * OUTPUT_DIM + k];
-            }
-        }
-        for j in 0..HIDDEN2_DIM {
-            if h2[j] > 0.0 {
-                let dz2 = dh2[j];
-                self.fisher_b2[j] = gamma * self.fisher_b2[j] + (1.0 - gamma) * dz2 * dz2;
-                for i in 0..HIDDEN1_DIM {
-                    let grad = dz2 * h1[i];
-                    self.fisher_w2[i * HIDDEN2_DIM + j] =
-                        gamma * self.fisher_w2[i * HIDDEN2_DIM + j] + (1.0 - gamma) * grad * grad;
-                }
-            }
-        }
-
-        // Hidden layer 1 Fisher
-        let mut dh1 = vec![0.0f32; HIDDEN1_DIM];
-        for i in 0..HIDDEN1_DIM {
-            for j in 0..HIDDEN2_DIM {
-                if h2[j] > 0.0 {
-                    dh1[i] += dh2[j] * self.w2[i * HIDDEN2_DIM + j];
-                }
-            }
-        }
-        for j in 0..HIDDEN1_DIM {
-            if h1[j] > 0.0 {
-                let dz1 = dh1[j];
-                self.fisher_b1[j] = gamma * self.fisher_b1[j] + (1.0 - gamma) * dz1 * dz1;
-                for i in 0..INPUT_DIM {
-                    let grad = dz1 * x[i];
-                    self.fisher_w1[i * HIDDEN1_DIM + j] =
-                        gamma * self.fisher_w1[i * HIDDEN1_DIM + j] + (1.0 - gamma) * grad * grad;
                 }
             }
         }
@@ -710,7 +651,7 @@ mod tests {
 
     #[test]
     fn test_exploration_discount_uncertainty() {
-        let mut learner = BanditLearner::default();
+        let learner = BanditLearner::default();
         let features = vec![0.5; 10];
         let initial = learner.exploration_discount(&features);
         assert!(initial >= 0.0 && initial <= 0.05);
@@ -741,7 +682,10 @@ mod tests {
             features: vec![0.45, 0.25, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
         };
         let pair = learner.try_form_preference_pair(&event2);
-        assert!(pair.is_some(), "should form preference pair for similar contexts");
+        assert!(
+            pair.is_some(),
+            "should form preference pair for similar contexts"
+        );
         let pair = pair.unwrap();
         assert_eq!(pair.preferred_features, event1.features);
         assert_eq!(pair.dispreferred_features, event2.features);

@@ -1,13 +1,24 @@
 import { useTui } from "../context";
+import { UI } from "./ui";
 
 export function InputPanel() {
 	const { state, actions, submitMessage } = useTui();
+	const disabled = () => state.isGenerating || !!state.pendingApproval;
+	const placeholder = () => {
+		if (state.pendingApproval) return "approval pending...";
+		if (state.isGenerating) return "Ashley is working...";
+		return "reply...";
+	};
 
-	async function handleSubmit(value: string) {
+	async function submitValue(value: string) {
 		if (!value.trim() || state.isGenerating || state.pendingApproval) return;
 		actions.setInput("");
 		await submitMessage(value.trim());
 	}
+
+	const handleSubmit = ((value: string | SubmitEvent) => {
+		if (typeof value === "string") void submitValue(value);
+	}) as ((event: SubmitEvent) => void) & ((value: string) => void);
 
 	return (
 		<box
@@ -17,25 +28,24 @@ export function InputPanel() {
 			paddingX={2}
 			gap={1}
 			alignItems="center"
-			backgroundColor="#202020"
+			backgroundColor={UI.panel}
 		>
-			<text color="#FFFFFF">
+			<text fg={disabled() ? UI.muted : UI.text}>
 				<strong>{"❯"}</strong>
 			</text>
 			<input
 				flexGrow={1}
-				height={1}
 				value={state.input}
-				textColor="#FFFFFF"
-				focusedTextColor="#FFFFFF"
-				backgroundColor="#202020"
-				focusedBackgroundColor="#202020"
-				placeholderColor="#737373"
-				cursorColor="#FFFFFF"
+				textColor={UI.text}
+				focusedTextColor={UI.text}
+				backgroundColor={UI.panel}
+				focusedBackgroundColor={UI.panel}
+				placeholderColor={UI.muted}
+				cursorColor={UI.text}
 				onInput={(value) => actions.setInput(value)}
-				onSubmit={handleSubmit}
-				placeholder="reply..."
-				focused={!state.pendingApproval}
+				onSubmit={handleSubmit as any}
+				placeholder={placeholder()}
+				focused={!disabled()}
 			/>
 		</box>
 	);

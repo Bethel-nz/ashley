@@ -1,47 +1,55 @@
 import { For, Show } from "solid-js";
-import { TextAttributes } from "@opentui/core";
+import { useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../../context";
 import { padR, padL } from "../../utils";
 import { FrameProgress } from "../FrameProgress";
+import { EmptyState, SectionTitle, UI } from "../ui";
 
 export function PromptTab() {
 	const { state } = useTui();
+	const dims = useTerminalDimensions();
 	const p = state.prompt;
+	const compact = () => dims().width < 92;
+	const nameWidth = () => (compact() ? 18 : 28);
+	const totalBarWidth = () => (compact() ? 18 : 30);
 
 	return (
 		<box flexDirection="column">
-			<text color="#737373" attributes={TextAttributes.DIM}>
-				{`system prompt — assembled this turn (${p.total} / ${p.budget} tokens)`}
-			</text>
+			<SectionTitle
+				title="system prompt"
+				meta={`assembled this turn (${p.total} / ${p.budget} tokens)`}
+			/>
 
 			<Show when={p.layers.length === 0}>
-				<text color="#737373" attributes={TextAttributes.DIM}>
+				<EmptyState>
 					{"no prompt layer telemetry yet"}
-				</text>
+				</EmptyState>
 			</Show>
 
 			<For each={p.layers}>
 				{(l) => (
 					<box flexDirection="row" gap={1}>
-						<text color={l.on ? "#FFFFFF" : "#737373"}>{l.on ? "[█]" : "[ ]"}</text>
-						<text color={l.on ? "#FFFFFF" : "#737373"}>
-							<strong>{padR(l.name, 28)}</strong>
+						<text fg={l.on ? UI.good : UI.faint}>{l.on ? "[x]" : "[ ]"}</text>
+						<text fg={l.on ? UI.text : UI.muted}>
+							<strong>{padR(l.name, nameWidth())}</strong>
 						</text>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padL(l.tokens.toString(), 6)} tok</text>
-						<text color="#737373" attributes={TextAttributes.DIM}>{l.note}</text>
+						<text fg={UI.muted}>{padL(l.tokens.toString(), 6)} tok</text>
+						<Show when={!compact()}>
+							<text fg={UI.muted}>{l.note}</text>
+						</Show>
 					</box>
 				)}
 			</For>
 
 			<box flexDirection="row" gap={1} marginTop={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("total", 14)}</text>
-				<FrameProgress value={p.budget > 0 ? p.total / p.budget : 0} width={30} />
-				<text color="#FFFFFF"><strong>{p.total}</strong></text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{` / ${p.budget}`}</text>
+				<text fg={UI.muted}>{padR("total", compact() ? 8 : 14)}</text>
+				<FrameProgress value={p.budget > 0 ? p.total / p.budget : 0} width={totalBarWidth()} />
+				<text fg={UI.text}><strong>{p.total}</strong></text>
+				<text fg={UI.muted}>{` / ${p.budget}`}</text>
 			</box>
 
 			<box flexDirection="column" marginTop={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>
+				<text fg={UI.muted}>
 					{"layer order: base → time → who → how → past. profile is never query-gated."}
 				</text>
 			</box>

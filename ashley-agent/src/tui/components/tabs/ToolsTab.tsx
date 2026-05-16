@@ -1,34 +1,39 @@
 import { For, Show } from "solid-js";
-import { TextAttributes } from "@opentui/core";
+import { useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../../context";
 import { padR, padL } from "../../utils";
+import { EmptyState, SectionTitle, StatusLight, UI } from "../ui";
 
 export function ToolsTab() {
 	const { state } = useTui();
+	const dims = useTerminalDimensions();
+	const compact = () => dims().width < 94;
+	const toolWidth = () => (compact() ? 16 : 20);
+	const noteWidth = () => (compact() ? 26 : 44);
 
 	return (
 		<box flexDirection="column">
-			<text color="#737373" attributes={TextAttributes.DIM}>
-				{`tool calls — turn ${state.turn}`}
-			</text>
+			<SectionTitle title="tool calls" meta={`turn ${state.turn}`} />
 			
 			<box flexDirection="row" gap={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("time", 10)}</text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("ok", 4)}</text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("tool", 20)}</text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padR("detail", 44)}</text>
-				<text color="#737373" attributes={TextAttributes.DIM}>{padL("ms", 8)}</text>
+				<text fg={UI.muted}>{padR("time", 10)}</text>
+				<text fg={UI.muted}>{padR("ok", 4)}</text>
+				<text fg={UI.muted}>{padR("tool", toolWidth())}</text>
+				<text fg={UI.muted}>{padR("detail", noteWidth())}</text>
+				<text fg={UI.muted}>{padL("ms", 8)}</text>
 			</box>
 
 			<For each={state.toolLog}>
 				{(t) => (
 					<box flexDirection="row" gap={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padR(t.t, 10)}</text>
-						<text color="#FFFFFF"><strong>{padR(t.ok === true ? "✓" : t.ok === false ? "✗" : "·", 4)}</strong></text>
-						<text color="#FFFFFF">{padR(t.tool, 20)}</text>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padR(t.note, 44)}</text>
-						<Show when={t.ms !== undefined} fallback={<text color="#FFFFFF" attributes={TextAttributes.BLINK}>{padL("█", 8)}</text>}>
-							<text color="#737373" attributes={TextAttributes.DIM}>{padL(`${t.ms}ms`, 8)}</text>
+						<text fg={UI.muted}>{padR(t.t, 10)}</text>
+						<text fg={t.ok === false ? UI.bad : t.ok === true ? UI.good : UI.text}>
+							<strong>{padR(t.ok === true ? "ok" : t.ok === false ? "err" : "..", 4)}</strong>
+						</text>
+						<text fg={UI.text}>{padR(t.tool, toolWidth())}</text>
+						<text fg={UI.muted}>{padR(t.note, noteWidth())}</text>
+						<Show when={t.ms !== undefined} fallback={<box width={8}><StatusLight active /></box>}>
+							<text fg={UI.muted}>{padL(`${t.ms}ms`, 8)}</text>
 						</Show>
 					</box>
 				)}
@@ -36,23 +41,23 @@ export function ToolsTab() {
 
 			<Show when={state.toolLog.length === 0}>
 				<box marginTop={1}>
-					<text color="#737373" attributes={TextAttributes.DIM}>
+					<EmptyState>
 						{"no tool calls this turn"}
-					</text>
+					</EmptyState>
 				</box>
 			</Show>
 
 			<box flexDirection="column" marginTop={1}>
-				<text color="#737373" attributes={TextAttributes.DIM}>{"active tool context"}</text>
+				<SectionTitle title="active tool context" />
 				<Show
 					when={state.toolContext}
-					fallback={<text color="#737373" attributes={TextAttributes.DIM}>{"core tools only"}</text>}
+					fallback={<EmptyState>{"core tools only"}</EmptyState>}
 				>
 					<box flexDirection="column">
-						<text color="#FFFFFF">
+						<text fg={UI.text}>
 							<strong>{state.toolContext?.source}</strong>
 						</text>
-						<text color="#737373" attributes={TextAttributes.DIM} wrap="wrap">
+						<text fg={UI.muted}>
 							{state.toolContext?.loaded.join(", ") || "no new tools loaded"}
 						</text>
 					</box>

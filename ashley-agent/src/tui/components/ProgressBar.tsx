@@ -1,4 +1,5 @@
 import { createMemo } from "solid-js";
+import { UI } from "./ui";
 
 export function ProgressBar(props: { progress: number; width: number; color?: string }) {
 	const display = createMemo(() => {
@@ -6,5 +7,5 @@ export function ProgressBar(props: { progress: number; width: number; color?: st
 		return `[${"█".repeat(filled)}${" ".repeat(props.width - filled)}]`;
 	});
 
-	return <text color={props.color ?? "#FFFFFF"}>{display()}</text>;
+	return <text fg={props.color ?? UI.text}>{display()}</text>;
 }

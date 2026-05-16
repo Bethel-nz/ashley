@@ -1,41 +1,50 @@
 import { For, Show } from "solid-js";
-import { TextAttributes } from "@opentui/core";
+import { useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../../context";
 import { fmtPct, padR } from "../../utils";
 import { FrameProgress } from "../FrameProgress";
+import { EmptyState, SectionTitle, UI } from "../ui";
+
+function MetricRow(props: {
+	label: string;
+	value: number;
+	display: string;
+	width: number;
+	signed?: boolean;
+}) {
+	return (
+		<box flexDirection="row" gap={1}>
+			<text fg={UI.muted}>{padR(props.label, 9)}</text>
+			<FrameProgress value={props.value} width={props.width} signed={props.signed} />
+			<text fg={UI.text}><strong>{props.display}</strong></text>
+		</box>
+	);
+}
 
 export function StateTab() {
 	const { state } = useTui();
+	const dims = useTerminalDimensions();
+	const compact = () => dims().width < 110;
+	const barWidth = () => (compact() ? 12 : 18);
+	const listBarWidth = () => (compact() ? 10 : 14);
 	const s = state.metrics;
 
 	return (
-		<box flexDirection="row" gap={4}>
+		<box flexDirection={compact() ? "column" : "row"} gap={compact() ? 1 : 4}>
 			{/* Left Column: Emotion & EU */}
-			<box flexDirection="column" flexBasis="30%">
-				<text color="#737373" attributes={TextAttributes.DIM}>{"emotion"}</text>
-				<box flexDirection="row" gap={1}>
-					<text color="#737373" attributes={TextAttributes.DIM}>{padR("valence", 9)}</text>
-					<FrameProgress value={s.valence} width={18} signed />
-					<text color="#FFFFFF"><strong>{fmtPct(s.valence)}</strong></text>
-				</box>
-				<box flexDirection="row" gap={1}>
-					<text color="#737373" attributes={TextAttributes.DIM}>{padR("arousal", 9)}</text>
-					<FrameProgress value={s.arousal} width={18} signed />
-					<text color="#FFFFFF"><strong>{fmtPct(s.arousal)}</strong></text>
-				</box>
+			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
+				<SectionTitle title="emotion" />
+				<MetricRow label="valence" value={s.valence} display={fmtPct(s.valence)} width={barWidth()} signed />
+				<MetricRow label="arousal" value={s.arousal} display={fmtPct(s.arousal)} width={barWidth()} signed />
 
 				<box flexDirection="column" marginTop={1}>
-					<text color="#737373" attributes={TextAttributes.DIM}>{"EU gatekeeper"}</text>
+					<SectionTitle title="EU gatekeeper" />
+					<MetricRow label="C_int" value={s.cInt} display={s.cInt.toFixed(2)} width={barWidth()} />
 					<box flexDirection="row" gap={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padR("C_int", 9)}</text>
-						<FrameProgress value={s.cInt} width={18} />
-						<text color="#FFFFFF"><strong>{s.cInt.toFixed(2)}</strong></text>
-					</box>
-					<box flexDirection="row" gap={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{padR("EU(act)", 9)}</text>
-						<FrameProgress value={(s.eu + 1) / 2} width={18} />
-						<text color="#FFFFFF"><strong>{fmtPct(s.eu)}</strong></text>
-						<text color="#737373" attributes={TextAttributes.DIM}>
+						<text fg={UI.muted}>{padR("EU(act)", 9)}</text>
+						<FrameProgress value={(s.eu + 1) / 2} width={barWidth()} />
+						<text fg={UI.text}><strong>{fmtPct(s.eu)}</strong></text>
+						<text fg={s.eu > 0.15 ? UI.good : UI.muted}>
 							<em>{s.eu > 0.15 ? "fire" : "yield"}</em>
 						</text>
 					</box>
@@ -43,19 +52,19 @@ export function StateTab() {
 			</box>
 
 			{/* Middle Column: Prototypes */}
-			<box flexDirection="column" flexBasis="30%">
-				<text color="#737373" attributes={TextAttributes.DIM}>{"nearest prototype"}</text>
+			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
+				<SectionTitle title="nearest prototype" />
 				<Show when={state.prototypes.length === 0}>
-					<text color="#737373" attributes={TextAttributes.DIM}>
+					<EmptyState>
 						{"no prototype telemetry yet"}
-					</text>
+					</EmptyState>
 				</Show>
 				<For each={state.prototypes}>
 					{(p) => (
 						<box flexDirection="row" gap={1}>
-							<text color="#FFFFFF">{padR(p.name, 16)}</text>
-							<FrameProgress value={p.sim} width={14} />
-							<text color={p.name === state.closestPrototype ? "#FFFFFF" : "#737373"}>
+							<text fg={UI.text}>{padR(p.name, compact() ? 14 : 16)}</text>
+							<FrameProgress value={p.sim} width={listBarWidth()} />
+							<text fg={p.name === state.closestPrototype ? UI.text : UI.muted}>
 								<strong>{p.sim.toFixed(2)}</strong>
 							</text>
 						</box>
@@ -63,28 +72,28 @@ export function StateTab() {
 				</For>
 				<Show when={state.closestPrototype}>
 					<box flexDirection="row" gap={1} marginTop={1}>
-						<text color="#737373" attributes={TextAttributes.DIM}>{"closest:"}</text>
-						<box backgroundColor="#1F1F1F" paddingX={1}>
-							<text color="#FFFFFF"><strong>{state.closestPrototype}</strong></text>
+						<text fg={UI.muted}>{"closest:"}</text>
+						<box backgroundColor={UI.panelRaised} paddingX={1}>
+							<text fg={UI.text}><strong>{state.closestPrototype}</strong></text>
 						</box>
 					</box>
 				</Show>
 			</box>
 
 			{/* Right Column: Perceptron Features */}
-			<box flexDirection="column" flexBasis="40%">
-				<text color="#737373" attributes={TextAttributes.DIM}>{"9 perceptron features"}</text>
+			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
+				<SectionTitle title="perceptron features" />
 				<Show when={state.features.length === 0}>
-					<text color="#737373" attributes={TextAttributes.DIM}>
+					<EmptyState>
 						{"no feature telemetry yet"}
-					</text>
+					</EmptyState>
 				</Show>
 				<For each={state.features}>
 					{(f) => (
 						<box flexDirection="row" gap={1}>
-							<text color="#FFFFFF">{padR(f.k, 20)}</text>
-							<FrameProgress value={Math.abs(f.v)} width={14} />
-							<text color="#737373" attributes={TextAttributes.DIM}>{f.v.toFixed(2)}</text>
+							<text fg={UI.text}>{padR(f.k, compact() ? 18 : 20)}</text>
+							<FrameProgress value={Math.abs(f.v)} width={listBarWidth()} />
+							<text fg={UI.muted}>{f.v.toFixed(2)}</text>
 						</box>
 					)}
 				</For>

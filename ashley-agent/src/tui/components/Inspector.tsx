@@ -1,6 +1,7 @@
 import { Switch, Match, For } from "solid-js";
-import { TextAttributes } from "@opentui/core";
+import { useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../context";
+import { UI } from "./ui";
 import { StateTab } from "./tabs/StateTab";
 import { PlanTab } from "./tabs/PlanTab";
 import { MemoryTab } from "./tabs/MemoryTab";
@@ -19,43 +20,45 @@ export const TABS = [
 
 export function Inspector() {
 	const { state, actions } = useTui();
+	const dims = useTerminalDimensions();
+	const compact = () => dims().width < 86;
+	const tabWidth = () => (compact() ? 7 : undefined);
 
 	return (
-		<box flexDirection="column" flexGrow={1} backgroundColor="#000000">
+		<box flexDirection="column" flexGrow={1} backgroundColor={UI.bg}>
 			{/* Tab header. Compact so it does not steal rows from the inspector body. */}
 			<box
 				flexDirection="row"
-				borderBottom
-				borderColor="#202020"
-				backgroundColor="#000000"
+				borderColor={UI.borderSoft}
+				backgroundColor={UI.bg}
 				height={2}
 				alignItems="center"
 			>
 				<For each={TABS}>
 					{(t) => (
 						<box
-							width={t.width}
+							width={tabWidth() ?? t.width}
 							paddingX={1}
-							backgroundColor={state.inspectorTab === t.id ? "#202020" : "#000000"}
+							backgroundColor={state.inspectorTab === t.id ? UI.panelRaised : UI.bg}
 							onMouseDown={() => actions.setInspectorTab(t.id)}
-							borderRight
-							borderColor="#202020"
+							borderColor={UI.borderSoft}
 						>
-							<text color="#FFFFFF">
+							<text fg={state.inspectorTab === t.id ? UI.text : UI.muted}>
 								<strong>
-									{state.inspectorTab !== t.id ? `^${t.key} ` : ""}
-									{t.label}
+									{compact() ? (state.inspectorTab === t.id ? t.label.slice(0, 5) : `^${t.key}`) : `${state.inspectorTab !== t.id ? `^${t.key} ` : ""}${t.label}`}
 								</strong>
 							</text>
 						</box>
 					)}
 				</For>
 				<box flexGrow={1} />
-				<box paddingX={2}>
-					<text color="#737373" attributes={TextAttributes.DIM}>
-						<em>{`inspect ${state.inspectorTab}`}</em>
-					</text>
-				</box>
+				{compact() ? null : (
+					<box paddingX={2}>
+						<text fg={UI.muted}>
+							<em>{`inspect ${state.inspectorTab}`}</em>
+						</text>
+					</box>
+				)}
 			</box>
 
 			{/* Tab body */}
@@ -64,7 +67,7 @@ export function Inspector() {
 				minHeight={0}
 				stickyScroll={false}
 				viewportCulling
-				backgroundColor="#000000"
+				backgroundColor={UI.bg}
 				padding={1}
 			>
 				<Switch>

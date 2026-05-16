@@ -73,6 +73,10 @@ _Last updated: 2026-04-16 · Last active session: ~2026-04-10_
 - [x] `extras/minutes` trimmed to core crates only (core, sdk, whisper-guard, reader, assets, skills, scripts, mcp). Hidden dirs removed. `extras/README.md` written.
 - [x] Root `README.md` written — architecture overview, model matrix, philosophy, running instructions.
 - [x] `docs/architecture.md` written — detailed per-component breakdown.
+- [x] Aurora upgraded to `0.6.3`; `plan_cases` uses native integer counts again.
+- [x] Redundant `@indexed` removed from `@unique` schema fields.
+- [x] Drift signals persist across consolidation cycles via `drift_signals:pending`.
+- [x] Tool usage records explicit failure counts and repeated error buckets keyed by error-message hash.
 
 ### Tests
 - [x] 104 passing, 0 failing across 17 test files.
@@ -119,13 +123,14 @@ Unit tests exist for every module. What's missing is full path coverage — agen
 - [ ] Filesystem tools full round-trip — `index_filesystem` → `find_file` → `read_file` → `write_file` → `revert_edit` with jail enforcement.
 - [ ] `executor` JSONPath resolution — step s2 returns data, step s3 references `$.s2.results[0].path`, verify s3 receives the resolved path.
 
-### 4. Aurora Update
+### 4. Tool Usage Learning
 
-Aurora is currently pinned at `0.6.0` in the workspace. Before the people/listen work starts:
+The dedicated `tool_usage` collection now stores coarse success/failure counts and per-error buckets. Remaining work:
 
-- [ ] Check `~/Documents/aurora` for newer version or pending changes.
-- [ ] Verify the `update` mutation (used in `upsert_person`) works correctly in the current version — the people table upsert pattern depends on it.
-- [ ] If Aurora has a breaking change in AQL syntax between current and a newer version, resolve before building on top of it.
+- [ ] Listen on the `tool_usage` collection so telemetry updates can flow into the learning engine reactively.
+- [ ] Feed failure rates into tool confidence, autonomy routing, or tool-selection penalties.
+- [ ] Add a repair threshold: repeated identical error hashes should trigger a tool repair proposal or skill-writing path.
+- [ ] Record telemetry from `plan_and_run` DAG executor steps, not only direct ReAct tool calls.
 - [ ] Consider adding a `health_check` IPC op that runs a lightweight Aurora query to verify the DB is reachable — useful for the missing health endpoint in `TODO.md`.
 
 ---

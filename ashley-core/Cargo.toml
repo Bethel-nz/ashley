@@ -16,8 +16,6 @@ anyhow      = { workspace = true }
 xcap        = { workspace = true }
 enigo       = { workspace = true }
 base64      = { workspace = true }
-whisper-guard = { path = "../extras/minutes/crates/whisper-guard" }
-minutes-core = { path = "../extras/minutes/crates/core", default-features = false, features = ["streaming", "whisper"] }
 walkdir     = "2"
 dirs        = { workspace = true }
 sha2        = "0.10"

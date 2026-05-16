@@ -19,6 +19,8 @@ use serde::Serialize;
 
 pub mod affect;
 pub mod bandit;
+pub mod cognitive;
+pub mod drift;
 pub mod emotion_engine;
 pub mod goal;
 pub mod perceptron;
@@ -131,12 +133,14 @@ impl ExpectedUtilityCalculator {
         // 4. Calculate interruption cost C_int(S) with epistemic uncertainty.
         let features = gatekeeper_features(&affect, &meta);
         let (dominant_emotion, emotion_score, _) = engine.dominant_emotion(&combined_text);
-        let (predictive_mean, _predictive_variance, predictive_std) =
-            self.config.perceptron.score_with_uncertainty(&affect, &meta);
+        let (predictive_mean, _predictive_variance, predictive_std) = self
+            .config
+            .perceptron
+            .score_with_uncertainty(&affect, &meta);
         let base_interruption_cost = predictive_mean;
         let interruption_cost = (base_interruption_cost
             - self.config.bandit.exploration_discount(&features))
-            .clamp(0.0, 1.0);
+        .clamp(0.0, 1.0);
 
         // 5. Calculate goal alignment Σ P(G|S) · U(A,G)
         let goal_alignment = if let Some(ctx_emb) = context_embedding {
@@ -153,10 +157,10 @@ impl ExpectedUtilityCalculator {
         let eu_score = goal_alignment - interruption_cost;
 
         // 7. Route through 4-tier autonomy spectrum
-        let (tier, approved) = self
-            .config
-            .perceptron
-            .route_tier(predictive_mean, predictive_std, eu_score);
+        let (tier, approved) =
+            self.config
+                .perceptron
+                .route_tier(predictive_mean, predictive_std, eu_score);
 
         // Conformal interval width for diagnostics
         let k = perceptron::normal_quantile(1.0 - self.config.perceptron.aci_alpha / 2.0);
@@ -187,21 +191,21 @@ impl ExpectedUtilityCalculator {
         })
     }
 
-    /// Process user feedback after a proactive action.
+    /// Process feedback with cognitive parameter integration.
     ///
-    /// 1. Classify the raw user response into a feedback category.
-    /// 2. Extract the current affective/SSP features.
-    /// 3. Update perceptron weights via backprop + SWAG.
-    /// 4. Train variational reward head via implicit preference PbRL.
-    /// 5. Update ACI alpha based on tier correctness.
+    /// Additional steps beyond base `process_feedback`:
+    /// 6. Update CODA beliefs about user preferences.
+    /// 7. Scale learning rate by epistemic trust and affect.
+    /// 8. Update correction rate and trust statistics.
     ///
-    /// Returns the reward applied and the new weight summary.
-    pub fn process_feedback(
+    /// If `cognitive` is None, falls back to base behavior.
+    pub fn process_feedback_cognitive(
         &mut self,
         action_type: &str,
         user_response: &str,
         response_latency_ms: u64,
         recent_turns: &[ConversationTurn],
+        mut cognitive: Option<&mut crate::memory::cognitive_params::CognitiveParams>,
     ) -> (f32, String) {
         let recent_turns = recent_window(recent_turns, self.config.window_size);
 
@@ -235,22 +239,70 @@ impl ExpectedUtilityCalculator {
         // Scalar reward for perceptron backprop
         let reward = BanditLearner::reward_for(feedback);
 
-        // 3. Update perceptron and train variational reward head
-        self.apply_feedback_update(action_type, &affect, &meta, &features, feedback, base_interruption_cost, reward);
+        // --- Cognitive integration ---
+        let mut learning_rate = self.config.bandit.adaptive_learning_rate();
+        if let Some(ref mut cog) = cognitive {
+            let mut coda = cognitive::CodaEngine::default();
+            let feedback_positive = matches!(feedback, bandit::UserFeedback::Accepted);
+            coda.observe_feedback(feedback_positive, action_type, cog);
+
+            // Scale learning rate by epistemic trust and user valence
+            let scale = coda.adaptive_learning_rate_scale(cog, affect.valence);
+            learning_rate *= scale;
+
+            // Update interruption tolerance from observed affect
+            let tolerance_delta = if feedback_positive {
+                0.02 * (1.0 - cog.interruption_tolerance)
+            } else {
+                -0.02 * cog.interruption_tolerance
+            };
+            cog.interruption_tolerance += tolerance_delta as f64;
+            cog.clamp();
+        }
+
+        // 3. Update perceptron and train variational reward head (with scaled LR)
+        self.apply_feedback_update(
+            action_type,
+            &affect,
+            &meta,
+            &features,
+            feedback,
+            base_interruption_cost,
+            reward,
+            Some(learning_rate),
+        );
 
         // 4. Recompute the tier that was in effect for this action and update ACI
-        let (predictive_mean, _var, predictive_std) =
-            self.config.perceptron.score_with_uncertainty(&affect, &meta);
-        let approximate_eu = 0.5 - base_interruption_cost;
-        let (tier, _) = self
+        let (predictive_mean, _var, predictive_std) = self
             .config
             .perceptron
-            .route_tier(predictive_mean, predictive_std, approximate_eu);
+            .score_with_uncertainty(&affect, &meta);
+        let approximate_eu = 0.5 - base_interruption_cost;
+        let (tier, _) =
+            self.config
+                .perceptron
+                .route_tier(predictive_mean, predictive_std, approximate_eu);
         self.config.perceptron.update_aci(tier, feedback);
 
+        let cog_summary = if cognitive.is_some() {
+            let cog = cognitive.unwrap();
+            format!(
+                " trust={:.2} tolerance={:.2}",
+                cog.epistemic_trust, cog.interruption_tolerance
+            )
+        } else {
+            String::new()
+        };
+
         let summary = format!(
-            "action={} feedback={:?} reward={:.2} tier={:?} aci_alpha={:.3} weights_updated={}",
-            action_type, feedback, reward, tier, self.config.perceptron.aci_alpha, self.config.bandit.update_count
+            "action={} feedback={:?} reward={:.2} tier={:?} aci_alpha={:.3} weights_updated={}{}",
+            action_type,
+            feedback,
+            reward,
+            tier,
+            self.config.perceptron.aci_alpha,
+            self.config.bandit.update_count,
+            cog_summary
         );
 
         (reward, summary)
@@ -292,8 +344,10 @@ impl ExpectedUtilityCalculator {
         feedback: bandit::UserFeedback,
         base_interruption_cost: f32,
         reward: f32,
+        learning_rate_override: Option<f32>,
     ) {
-        let learning_rate = self.config.bandit.adaptive_learning_rate();
+        let learning_rate =
+            learning_rate_override.unwrap_or_else(|| self.config.bandit.adaptive_learning_rate());
 
         // 1. Update perceptron with scalar reward
         self.config
@@ -457,7 +511,8 @@ mod tests {
             latency_ms: 500,
         }];
 
-        let (_, summary) = calc.process_feedback("notify", "yes please", 500, &turns);
+        let (_, summary) =
+            calc.process_feedback_cognitive("notify", "yes please", 500, &turns, None);
 
         assert_eq!(calc.config.bandit.update_count, 1);
         assert!(
@@ -490,6 +545,7 @@ mod tests {
                 bandit::UserFeedback::Accepted,
                 0.2,
                 BanditLearner::reward_for(bandit::UserFeedback::Accepted),
+                None,
             );
             calc.apply_feedback_update(
                 "notify",
@@ -499,6 +555,7 @@ mod tests {
                 bandit::UserFeedback::Rejected,
                 0.8,
                 BanditLearner::reward_for(bandit::UserFeedback::Rejected),
+                None,
             );
         }
 

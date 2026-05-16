@@ -15,6 +15,14 @@ export interface ToolUsage {
   tool: string;
   count: number;
   success_count: number;
+  failure_count: number;
+  errors: Array<{
+    error_hash: string;
+    message: string;
+    count: number;
+    first_seen: string;
+    last_seen: string;
+  }>;
   last_intents: string[];
   last_used: string;
 }
@@ -162,13 +170,19 @@ export class ToolManager {
    * Record a tool execution in the dedicated tool_usage collection.
    * Non-blocking — failures are silently swallowed.
    */
-  async recordUsage(tool: string, intent: string, success: boolean): Promise<void> {
+  async recordUsage(
+    tool: string,
+    intent: string,
+    success: boolean,
+    errorMessage?: string,
+  ): Promise<void> {
     try {
       await this.bridge.send({
         op: "record_tool_usage",
         tool,
         intent,
         success,
+        error_message: errorMessage ?? null,
       });
     } catch {
       // Non-fatal — telemetry is advisory
@@ -257,14 +271,16 @@ export class ToolManager {
     const u = usage.get(tool.name);
     if (u) {
       const successRate = u.count > 0 ? u.success_count / u.count : 0;
+      const failureRate = u.count > 0 ? u.failure_count / u.count : 0;
       score += successRate * 0.2;
+      score -= failureRate * 0.15;
       const daysSince = u.last_used
         ? (Date.now() - new Date(u.last_used).getTime()) / 86_400_000
         : 999;
       if (daysSince < 7) score += 0.05;
     }
 
-    return Math.min(1, score);
+    return Math.max(0, Math.min(1, score));
   }
 
   private _keywordOverlap(text: string, intent: string): number {

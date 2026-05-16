@@ -249,6 +249,8 @@ pub enum Request {
         case_sid: String,
         success: bool,
     },
+    /// List all stored plan cases (for debugging / introspection).
+    ListPlanCases,
     /// Fetch the last N turns (oldest-first). Used at startup for warm greeting.
     FetchRecentTurns {
         n: u8,
@@ -257,6 +259,9 @@ pub enum Request {
     /// Unlike `Recall`, this is key-based (not semantic) so identity facts are never
     /// query-gated out of context.
     GetCoreProfile,
+    /// Return the current core telemetry snapshot. Live updates are produced by
+    /// the core telemetry subsystem and may be visualized by any IPC client.
+    GetCoreTelemetry,
     Query {
         aql: String,
     },
@@ -337,6 +342,7 @@ pub enum Request {
         tool: String,
         intent: String,
         success: bool,
+        error_message: Option<String>,
     },
 
     /// Get usage stats for a specific tool.
@@ -346,6 +352,38 @@ pub enum Request {
 
     /// List all tool usage records.
     ListToolUsage,
+
+    /// Record a cognitive observation about the user's decision-making style.
+    /// Updates CODA beliefs and epistemic trust parameters.
+    ObserveCognitive {
+        observation_type: String,
+        /// Numeric value for the observation (e.g. 1.0 for positive, -1.0 for negative).
+        value: f64,
+    },
+
+    /// Retrieve the current cognitive parameter profile.
+    GetCognitiveProfile,
+
+    /// Prune memory frames matching a query, optionally restricted to before a timestamp.
+    /// Used for user-driven forgetting ("forget that conversation").
+    PruneMemory {
+        query: String,
+        /// ISO 8601 timestamp — only prune frames older than this.
+        before_iso: Option<String>,
+    },
+
+    /// Get all currently flagged value drifts awaiting user confirmation.
+    GetValueDrift,
+
+    /// Confirm a flagged value drift, allowing the system to update its beliefs.
+    ConfirmDrift {
+        preference_key: String,
+    },
+
+    /// Dismiss a flagged value drift as noise / temporary.
+    DismissDrift {
+        preference_key: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
