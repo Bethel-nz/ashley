@@ -4,17 +4,48 @@ import { useTui } from "../../context";
 import { FrameProgress } from "../FrameProgress";
 import { EmptyState, SectionTitle, UI } from "../ui";
 
-export function MemoryTab() {
+function FreshnessBadge(props: { label: string; tone?: "good" | "warn" | "bad" | "muted" }) {
+	const color = () => {
+		if (props.tone === "good") return UI.good;
+		if (props.tone === "warn") return UI.warn;
+		if (props.tone === "bad") return UI.bad;
+		return UI.muted;
+	};
+	return (
+		<box flexDirection="row" gap={1} paddingX={1} border borderColor={UI.borderSoft}>
+			<text fg={color()}>{props.tone === "bad" ? "!" : props.tone === "good" ? "●" : "○"}</text>
+			<text fg={UI.muted}>{props.label}</text>
+		</box>
+	);
+}
+
+export function MemoryTab(props: { vertical?: boolean }) {
 	const { state } = useTui();
 	const dims = useTerminalDimensions();
-	const compact = () => dims().width < 108;
-	const barWidth = () => (compact() ? 10 : 12);
+	const compact = () => props.vertical || dims().width < 108;
+	const barWidth = () => (props.vertical ? 8 : compact() ? 10 : 12);
+	const recallFreshness = () => {
+		if (state.recall.length > 0) return { label: "this turn", tone: "good" as const };
+		if (state.isGenerating) return { label: "listening", tone: "warn" as const };
+		return { label: "empty", tone: "muted" as const };
+	};
+	const patternFreshness = () => {
+		const status = state.hydration.steps.telemetry;
+		if (status === "running" || status === "pending") return { label: "loading", tone: "warn" as const };
+		if (status === "error") return { label: "stale", tone: "bad" as const };
+		if (state.patterns.length > 0) return { label: "core live", tone: "good" as const };
+		return { label: "empty", tone: "muted" as const };
+	};
 
 	return (
-		<box flexDirection={compact() ? "column" : "row"} gap={compact() ? 1 : 4}>
+		<box flexDirection={compact() ? "column" : "row"} gap={1}>
 			{/* Left Column: Recall */}
 			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
-				<SectionTitle title="recall" meta="top-K episodes (memvid)" />
+				<SectionTitle
+					title="recall"
+					meta="top-K episodes"
+					right={<FreshnessBadge {...recallFreshness()} />}
+				/>
 				<Show when={state.recall.length === 0}>
 					<EmptyState>
 						{"no recall results this turn"}
@@ -39,7 +70,11 @@ export function MemoryTab() {
 
 			{/* Right Column: Learned Patterns */}
 			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
-				<SectionTitle title="learned patterns" meta="aurora decay 0.95 / 50 idle turns" />
+				<SectionTitle
+					title="learned patterns"
+					meta="aurora"
+					right={<FreshnessBadge {...patternFreshness()} />}
+				/>
 				<Show when={state.patterns.length === 0}>
 					<EmptyState>
 						{"no learned patterns loaded"}

@@ -19,9 +19,11 @@ export interface ToolDefinition {
 	input_schema: JsonSchema;
 	requiresApproval: boolean;
 	/// "live" = executes normally; "dry_run" = simulates, never mutates state or calls external APIs.
-	mode: ToolMode;
+	/// Absent means "live" — only the proposed-tool path sets this.
+	mode?: ToolMode;
 	/// If true, this tool was proposed by Ashley and is awaiting human approval.
-	isProposed: boolean;
+	/// Absent means false (built-in tool).
+	isProposed?: boolean;
 	// approve is forwarded from the dispatch call; most tools ignore it,
 	// but plan_and_run passes it into PlanExecutor so inner steps are also gated.
 	execute: (

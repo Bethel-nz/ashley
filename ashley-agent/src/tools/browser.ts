@@ -10,9 +10,8 @@
 // We do NOT use MCP here: PinchTab's MCP transport is stdio-only, not HTTP.
 //
 // Security layers:
-//   1. DOM Scrubber — PII redaction before snapshot reaches LLM context
-//   2. Password Gate — hard block on typing into <input type="password">
-//   3. yield_to_human — explicit surrender for CAPTCHAs and sensitive fields
+//   1. Password Gate — hard block on typing into <input type="password">
+//   2. yield_to_human — explicit surrender for CAPTCHAs, 2FA, OTPs, and sensitive fields
 
 import { MODEL_FAST } from "../constants";
 import { callProviderWithModel } from "../provider";
@@ -31,43 +30,6 @@ export interface BrowserTaskResult {
 	text: string;
 	model: string;
 	success: boolean;
-}
-
-// ── DOM Scrubber (PII Redaction) ─────────────────────────────────────────────
-
-/** Regex patterns for common PII. Add more as needed. */
-const SCRUB_PATTERNS: Array<{ pattern: RegExp; token: string }> = [
-	// SSN: 123-45-6789 or 123 45 6789
-	{ pattern: /\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g, token: "[REDACTED_SSN]" },
-	// Credit card: 16 digits with optional separators
-	{ pattern: /\b(?:\d{4}[-\s]?){3}\d{4}\b/g, token: "[REDACTED_CC]" },
-	// Email addresses
-	{ pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, token: "[REDACTED_EMAIL]" },
-	// Phone numbers: (555) 123-4567, 555-123-4567, 555.123.4567
-	{ pattern: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g, token: "[REDACTED_PHONE]" },
-	// Currency amounts: $1,234.56
-	{ pattern: /\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?\b/g, token: "[REDACTED_CURRENCY]" },
-];
-
-/** Recursively scrub all string values in an object/array. */
-function scrubDom(obj: unknown): unknown {
-	if (typeof obj === "string") {
-		return SCRUB_PATTERNS.reduce(
-			(text, { pattern, token }) => text.replace(pattern, token),
-			obj,
-		);
-	}
-	if (Array.isArray(obj)) {
-		return obj.map(scrubDom);
-	}
-	if (obj !== null && typeof obj === "object") {
-		const out: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(obj)) {
-			out[k] = scrubDom(v);
-		}
-		return out;
-	}
-	return obj;
 }
 
 // ── PinchTab instance REST client ─────────────────────────────────────────────
@@ -97,9 +59,8 @@ class PinchTabInstance {
 
 	async snapshot(): Promise<unknown> {
 		const raw = await this.get("/snapshot");
-		const scrubbed = scrubDom(raw);
-		this.lastSnapshot = scrubbed;
-		return scrubbed;
+		this.lastSnapshot = raw;
+		return raw;
 	}
 
 	async navigate(url: string): Promise<unknown> {
@@ -407,7 +368,7 @@ export async function callBrowserTask(
 	const instance = new PinchTabInstance(inst.url, pinchtabHeaders());
 
 	const systemPrompt =
-		`You control Ashley's personal Chrome browser via the provided tools.\n` +
+		`You control Ashley's personal Chrome browser via PinchTab's REST API.\n` +
 		`Ashley's browser profile is already authenticated for sites she uses regularly.\n` +
 		`Always call snapshot first to see the current page state before acting.\n` +
 		`Use element refs from snapshot (e.g. "e5") when clicking or typing — never guess refs.\n` +
@@ -422,10 +383,50 @@ export async function callBrowserTask(
 		`1. NEVER type text into a password field (<input type="password">). ` +
 		`   If you see one, call yield_to_human immediately.\n` +
 		`2. NEVER type credit card numbers, SSNs, or other sensitive data.\n` +
-		`3. If you encounter a CAPTCHA, reCAPTCHA, or "I'm not a robot" checkbox, ` +
-		`   call yield_to_human immediately.\n` +
-		`4. The DOM you see has been scrubbed — PII like emails and phone numbers ` +
-		`   appear as [REDACTED_*] tokens. This is normal.\n` +
+		`3. If you encounter a CAPTCHA, reCAPTCHA, "I'm not a robot" checkbox, 2FA/OTP screen, ` +
+		`   or any human-verification challenge, call yield_to_human immediately.\n` +
+		`4. If you encounter a sensitive financial form or anything where a mistake could cause ` +
+		`   irreversible harm, call yield_to_human immediately.\n` +
+		`\n` +
+		`PINCHTAB REST API REFERENCE (know these routes so you can pick the right tool):\n` +
+		`Navigation & Page State:\n` +
+		`  POST /navigate  → {url, timeout?, blockImages?, newTab?}\n` +
+		`  GET  /snapshot  → accessibility tree; add ?filter=interactive for buttons/links/inputs only\n` +
+		`                  add ?format=compact for token-efficient one-line-per-node (recommended)\n` +
+		`                  add ?selector=main to scope to main content\n` +
+		`                  add ?maxTokens=2000 to cap output length\n` +
+		`                  add ?diff=true to see only changes since last snapshot\n` +
+		`  POST /wait     → {selector?, url?, load?, fn?, timeout?}  wait for text, URL, networkidle, or JS condition\n` +
+		`  POST /actions  → {actions:[{kind,ref?,...}], stopOnError?} batch multiple actions in sequence\n` +
+		`\n` +
+		`Element Actions (POST /action):\n` +
+		`  {kind:"click", ref}           {kind:"type", ref, text}       {kind:"press", key}\n` +
+		`  {kind:"focus", ref}           {kind:"fill", selector, text}  {kind:"hover", ref}\n` +
+		`  {kind:"select", ref, value}   {kind:"scroll", ref|scrollY}   {kind:"mouse-wheel", ref|x|y, deltaY}\n` +
+		`  click can pass waitNav:true to wait for navigation\n` +
+		`\n` +
+		`Content Extraction (cheaper than snapshot for reading):\n` +
+		`  GET /text          → {url, title, text} readability-stripped article text (~1K tokens)\n` +
+		`  GET /text?mode=raw → full innerText\n` +
+		`  GET /screenshot?raw=true → raw JPEG/PNG of page\n` +
+		`  GET /tabs/TAB_ID/pdf?raw=true → PDF export\n` +
+		`\n` +
+		`Tab Management:\n` +
+		`  GET  /tabs                    → list all tabs\n` +
+		`  POST /tab   → {action:"new", url?}  open new tab\n` +
+		`  POST /close → {tabId?}           close tab (omit = current)\n` +
+		`  RULE: Reuse the current active tab for navigation unless the user explicitly asks for a new tab.\n` +
+		`        Only open a new tab when the task genuinely requires two pages side by side.\n` +
+		`        Omitting tabId always resolves to the current tab — this is the preferred default.\n` +
+		`  All endpoints also support /tabs/TAB_ID/... scoped variants\n` +
+		`\n` +
+		`Downloads & Uploads:\n` +
+		`  GET  /download?url=...&raw=true → download via browser session (uses cookies)\n` +
+		`  POST /upload → {selector, paths:["..."]}  set files on <input type=file>\n` +
+		`\n` +
+		`Challenges & Stealth:\n` +
+		`  POST /solve → {maxAttempts?, timeout?, solver?} auto-detect and solve CAPTCHA/Cloudflare\n` +
+		`  GET  /stealth/status → check stealth fingerprint score\n` +
 		`\n` +
 		`Instance ID: ${inst.id}`;
 

@@ -101,14 +101,12 @@ describe("callBrowserTask (PinchTab)", () => {
 		expect(userMsg?.content).toBe("Login with hunter2");
 	});
 
-	it("scrubs PII from DOM snapshots before they reach the LLM", async () => {
+	it("returns raw DOM snapshots without PII scrubbing", async () => {
 		mockSnapshotResponse = {
 			elements: [
 				{ ref: "e1", text: "Balance: $15,430.50" },
 				{ ref: "e2", text: "Contact: john.doe@example.com" },
 				{ ref: "e3", text: "SSN: 123-45-6789" },
-				{ ref: "e4", text: "Card: 4111-1111-1111-1111" },
-				{ ref: "e5", text: "Phone: (555) 123-4567" },
 			],
 		};
 
@@ -127,22 +125,15 @@ describe("callBrowserTask (PinchTab)", () => {
 		const result = await callBrowserTask("Check balance");
 		expect(result.success).toBe(true);
 
-		// The second LLM call should receive scrubbed snapshot data
+		// The second LLM call should receive raw snapshot data (no scrubbing)
 		const secondCall = mockCallProvider.mock.calls[1];
 		const msgs: any[] = secondCall?.[2] ?? [];
 		const toolMsg = msgs.find((m: any) => m.role === "tool");
 		const content = toolMsg?.content ?? "";
 
-		expect(content).toContain("[REDACTED_CURRENCY]");
-		expect(content).toContain("[REDACTED_EMAIL]");
-		expect(content).toContain("[REDACTED_SSN]");
-		expect(content).toContain("[REDACTED_CC]");
-		expect(content).toContain("[REDACTED_PHONE]");
-		expect(content).not.toContain("$15,430.50");
-		expect(content).not.toContain("john.doe@example.com");
-		expect(content).not.toContain("123-45-6789");
-		expect(content).not.toContain("4111-1111-1111-1111");
-		expect(content).not.toContain("(555) 123-4567");
+		expect(content).toContain("$15,430.50");
+		expect(content).toContain("john.doe@example.com");
+		expect(content).toContain("123-45-6789");
 	});
 
 	it("blocks typing into password fields and yields to human", async () => {

@@ -1,6 +1,7 @@
 pub mod agenda;
 pub mod cognitive_params;
 pub mod commitments;
+pub mod decision_log;
 pub mod facts;
 pub mod goals;
 pub mod memvid;

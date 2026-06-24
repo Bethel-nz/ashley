@@ -41,13 +41,13 @@ Whether this "counts" as dreaming depends on how generous your definition is. Co
 
 It's genuine learning because:
 
-1. **Generalization** — It doesn't just remember "Bethel likes short answers at night." The MLP generalizes to *any* nighttime context, even for new tasks.
+1. **Generalization** — It doesn't just remember "the user likes short answers at night." The MLP generalizes to *any* nighttime context, even for new tasks.
 2. **Prediction** — The EU gate predicts *your* preference for interruption before you express it, based on accumulated history.
 3. **Behavior change** — The system modifies its own behavior (when to speak, which tools to preload, how much context to provide) based on your patterns.
 
 ### Limitations
 
-- **No theory of mind** — It doesn't simulate "Bethel is tired" as a causal state. It only observes "low engagement after 10pm."
+- **No theory of mind** — It doesn't simulate "the user is tired" as a causal state. It only observes "low engagement after 10pm."
 - **No "why"** — It knows *that* you prefer something, but not *why*.
 - **Statistical, not empathetic** — More like Spotify learning your taste than a friend understanding your character.
 

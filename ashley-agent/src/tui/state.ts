@@ -93,10 +93,16 @@ export type CoreTelemetrySnapshot = {
 	patterns?: LearnedPattern[];
 };
 
+export type HydrationStatus = "booting" | "connecting" | "loading" | "ready" | "error";
+export type HydrationStepId = "core" | "bridge" | "telemetry" | "plans" | "session";
+export type HydrationStepStatus = "pending" | "running" | "done" | "error";
+export type HydrationStepPatch = Partial<Record<HydrationStepId, HydrationStepStatus>>;
+
 export type TuiState = {
 	mode: "idle" | "listening" | "thinking" | "speaking";
 	inspectorTab: "state" | "plan" | "memory" | "tools" | "idle" | "prompt";
 	inspectorVisible: boolean;
+	helpVisible: boolean;
 	messages: TuiMessage[];
 	input: string;
 	liveTranscript: string;
@@ -111,6 +117,13 @@ export type TuiState = {
 	};
 	isGenerating: boolean;
 	voiceState: "idle" | "listening" | "thinking" | "speaking";
+	hydration: {
+		status: HydrationStatus;
+		note: string;
+		startedAt: number;
+		loadedAt?: number;
+		steps: Record<HydrationStepId, HydrationStepStatus>;
+	};
 
 	// --- V3 Telemetry ---
 	turn: number;
@@ -136,13 +149,16 @@ export type TuiState = {
 	};
 	planHistory: PlanRun[];
 	selectedPlanId: string;
+	selectedPlanStepId: string;
 	recall: RecallEpisode[];
 	patterns: LearnedPattern[];
 	toolLog: ToolLogEntry[];
 	idle: {
+		enabled: boolean;
 		nextFire: string;
 		cooldown: string;
 		consecutiveIgnored: number;
+		maxUnresponded: number;
 		shadowMode: boolean;
 		lastInitiative: IdleInitiative;
 		history: Array<{ t: string; kind: string; eu: number; fired: boolean; resp: string }>;
@@ -157,7 +173,8 @@ export type TuiState = {
 const initialState: TuiState = {
 	mode: "idle",
 	inspectorTab: "state",
-	inspectorVisible: true,
+	inspectorVisible: false,
+	helpVisible: false,
 	messages: [],
 	input: "",
 	liveTranscript: "",
@@ -166,6 +183,18 @@ const initialState: TuiState = {
 	voiceEnabled: false,
 	isGenerating: false,
 	voiceState: "idle",
+	hydration: {
+		status: "booting",
+		note: "starting core",
+		startedAt: Date.now(),
+		steps: {
+			core: "running",
+			bridge: "pending",
+			telemetry: "pending",
+			plans: "pending",
+			session: "pending",
+		},
+	},
 
 	// Runtime telemetry starts empty. Tabs should only show data emitted by the
 	// live agent/runtime, never decorative samples.
@@ -192,13 +221,16 @@ const initialState: TuiState = {
 	},
 	planHistory: [],
 	selectedPlanId: "",
+	selectedPlanStepId: "",
 	recall: [],
 	patterns: [],
 	toolLog: [],
 	idle: {
+		enabled: false,
 		nextFire: "off",
 		cooldown: "0s",
 		consecutiveIgnored: 0,
+		maxUnresponded: 3,
 		shadowMode: false,
 		lastInitiative: {
 			kind: "",
@@ -217,6 +249,15 @@ const initialState: TuiState = {
 
 export function createTuiState() {
 	const [state, setState] = createStore<TuiState>(initialState);
+	const messageContent = (content: unknown): string => {
+		if (typeof content === "string") return content;
+		if (content == null) return "";
+		try {
+			return JSON.stringify(content);
+		} catch {
+			return String(content);
+		}
+	};
 
 	const actions = {
 		setInput(value: string) {
@@ -225,9 +266,10 @@ export function createTuiState() {
 
 		appendUserMessage(content: string) {
 			const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
-					s.messages.push({ id, role: "user", content });
+					s.messages.push({ id, role: "user", content: safeContent });
 				}),
 			);
 			return id;
@@ -235,9 +277,10 @@ export function createTuiState() {
 
 		appendAssistantMessage(content: string) {
 			const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
-					s.messages.push({ id, role: "assistant", content });
+					s.messages.push({ id, role: "assistant", content: safeContent });
 				}),
 			);
 			return id;
@@ -245,9 +288,10 @@ export function createTuiState() {
 
 		appendSystemMessage(content: string) {
 			const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
-					s.messages.push({ id, role: "system", content });
+					s.messages.push({ id, role: "system", content: safeContent });
 				}),
 			);
 			return id;
@@ -255,9 +299,10 @@ export function createTuiState() {
 
 		appendPhaseMessage(content: string) {
 			const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
-					s.messages.push({ id, role: "phase", content });
+					s.messages.push({ id, role: "phase", content: safeContent });
 				}),
 			);
 			return id;
@@ -265,20 +310,22 @@ export function createTuiState() {
 
 		appendToolMessage(content: string) {
 			const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
-					s.messages.push({ id, role: "tool", content });
+					s.messages.push({ id, role: "tool", content: safeContent });
 				}),
 			);
 			return id;
 		},
 
 		updateAssistantMessage(id: string, content: string) {
+			const safeContent = messageContent(content);
 			setState(
 				produce((s) => {
 					const msg = s.messages.find((m) => m.id === id);
 					if (msg && msg.role === "assistant") {
-						msg.content = content;
+						msg.content = safeContent;
 					}
 				}),
 			);
@@ -290,6 +337,26 @@ export function createTuiState() {
 
 		setMode(mode: TuiState["mode"]) {
 			setState("mode", mode);
+		},
+
+		setHydration(status: HydrationStatus, note: string, steps?: HydrationStepPatch) {
+			setState(
+				produce((s) => {
+					const movedPhase = s.hydration.status !== status;
+					s.hydration.status = status;
+					s.hydration.note = note;
+					if (movedPhase && (status === "booting" || status === "connecting" || status === "loading")) {
+						s.hydration.startedAt = Date.now();
+						s.hydration.loadedAt = undefined;
+					}
+					if (status === "ready" || status === "error") {
+						s.hydration.loadedAt = Date.now();
+					}
+					if (steps) {
+						s.hydration.steps = { ...s.hydration.steps, ...steps };
+					}
+				}),
+			);
 		},
 
 		setInspectorTab(tab: TuiState["inspectorTab"]) {
@@ -305,8 +372,24 @@ export function createTuiState() {
 			setState("inspectorVisible", visible);
 		},
 
+		toggleHelp() {
+			setState("helpVisible", (visible) => !visible);
+		},
+
+		setHelpVisible(visible: boolean) {
+			setState("helpVisible", visible);
+		},
+
 		setVoiceState(state: TuiState["voiceState"]) {
 			setState("voiceState", state);
+		},
+
+		setIdleStatus(patch: Partial<TuiState["idle"]>) {
+			setState(
+				produce((s) => {
+					Object.assign(s.idle, patch);
+				}),
+			);
 		},
 
 		setLiveTranscript(text: string) {
@@ -354,6 +437,7 @@ export function createTuiState() {
 				steps: [],
 			});
 			setState("selectedPlanId", "");
+			setState("selectedPlanStepId", "");
 		},
 
 		startToolCall(name: string, input: Record<string, unknown>) {
@@ -406,6 +490,7 @@ export function createTuiState() {
 				})),
 			});
 			setState("selectedPlanId", "");
+			setState("selectedPlanStepId", rawSteps.length > 0 ? String((rawSteps[0] as any).step_id ?? "?") : "");
 		},
 
 		updateCurrentPlanFromResult(result: unknown) {
@@ -454,6 +539,7 @@ export function createTuiState() {
 					steps: event.steps.map(planStepFromExecutor),
 				});
 				setState("selectedPlanId", "");
+				setState("selectedPlanStepId", event.steps[0]?.step_id ?? "");
 				setState(
 					produce((s) => {
 						upsertPlanHistory(s, currentPlanToRun(s.currentPlan));
@@ -538,6 +624,11 @@ export function createTuiState() {
 
 		selectPlanRun(id: string) {
 			setState("selectedPlanId", id);
+			setState("selectedPlanStepId", "");
+		},
+
+		selectPlanStep(id: string) {
+			setState("selectedPlanStepId", id);
 		},
 
 		setVoiceEnabled(value: boolean) {

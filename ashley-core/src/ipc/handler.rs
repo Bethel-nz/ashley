@@ -51,12 +51,39 @@ pub struct AppState {
     pub data_dir: String,
 }
 
+fn enqueue_raw_turn_index(
+    memvid: Arc<Mutex<MemvidStore>>,
+    session_id: String,
+    user_msg: String,
+    ashley_msg: String,
+) {
+    tokio::spawn(async move {
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let mut mv = match memvid.try_lock() {
+            Ok(mv) => mv,
+            Err(_) => {
+                eprintln!("[memvid] put_raw_turn skipped: episodic index busy");
+                return;
+            }
+        };
+        if let Err(e) = mv.put_raw_turn(&user_msg, &ashley_msg, &session_id, &timestamp) {
+            eprintln!("[memvid] put_raw_turn failed (non-fatal): {e}");
+        }
+    });
+}
+
 pub async fn handle(state: &AppState, req: Request) -> Response {
     match req {
         Request::Recall { query, top_k } => {
             crate::dbg!("recall", "query={:?} top_k={}", query, top_k);
-            let mut mv = state.memvid.lock().await;
-            match recall(&state.db, Some(&mut *mv), &query, top_k as usize).await {
+            // Keep the hot recall path strictly bounded. Memvid semantic search is
+            // synchronous and can occasionally stall while loading/searching the
+            // episodic index; if we run it here, the single IPC response queue can
+            // block every later request behind recall. Normal recall must always
+            // return facts + recent turns quickly. Heavier episodic lookup remains
+            // available through recall_full / recall_scoped / recall_by_date.
+            let result = recall(&state.db, None, &query, top_k as usize).await;
+            match result {
                 Ok(result) => {
                     crate::dbg!(
                         "recall:ok",
@@ -135,16 +162,14 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                         eprintln!("[turn_count] increment failed (non-fatal): {e}");
                     }
                     // Write raw turn to Memvid for full-history semantic search.
-                    // Fire-and-forget: a Memvid write failure must not fail the turn.
-                    {
-                        let timestamp = chrono::Utc::now().to_rfc3339();
-                        let mut mv = state.memvid.lock().await;
-                        if let Err(e) =
-                            mv.put_raw_turn(&user_msg, &ashley_msg, &session_id, &timestamp)
-                        {
-                            eprintln!("[memvid] put_raw_turn failed (non-fatal): {e}");
-                        }
-                    }
+                    // Fire-and-forget: Memvid can commit slowly, so it must not
+                    // hold the IPC request loop or block the next recall.
+                    enqueue_raw_turn_index(
+                        Arc::clone(&state.memvid),
+                        session_id.clone(),
+                        user_msg.clone(),
+                        ashley_msg.clone(),
+                    );
                     // Stamp timestamps for hook timing
                     stamp_last_user_message(&state.db).await.ok();
                     stamp_last_ashley_message(&state.db).await.ok();
@@ -228,7 +253,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
 
         Request::RecallFull { query, top_k } => {
             crate::dbg!("recall_full", "query={:?} top_k={}", query, top_k);
-            let mut mv = state.memvid.lock().await;
+            let mut mv = match state.memvid.try_lock() {
+                Ok(mv) => mv,
+                Err(_) => {
+                    crate::dbg!("recall_full:memvid_busy", "returning empty hits");
+                    return Response::ok(serde_json::json!([]));
+                }
+            };
             match mv.search_raw(&query, top_k as usize) {
                 Ok(hits) => {
                     let data: Vec<serde_json::Value> = hits
@@ -265,7 +296,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 start_iso,
                 end_iso
             );
-            let mut mv = state.memvid.lock().await;
+            let mut mv = match state.memvid.try_lock() {
+                Ok(mv) => mv,
+                Err(_) => {
+                    crate::dbg!("recall_by_date:memvid_busy", "returning empty hits");
+                    return Response::ok(serde_json::json!({ "episodes": [] }));
+                }
+            };
             match mv.search_by_date_range(&query, top_k as usize, &start_iso, &end_iso) {
                 Ok(hits) => {
                     let episodes: Vec<serde_json::Value> = hits
@@ -301,7 +338,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 until_iso,
                 limit
             );
-            let mut mv = state.memvid.lock().await;
+            let mut mv = match state.memvid.try_lock() {
+                Ok(mv) => mv,
+                Err(_) => {
+                    crate::dbg!("browse_history:memvid_busy", "returning empty entries");
+                    return Response::ok(serde_json::json!({ "entries": [] }));
+                }
+            };
             match mv.timeline_range(&since_iso, &until_iso, limit) {
                 Ok(entries) => {
                     crate::dbg!("browse_history:ok", "entries={}", entries.len());
@@ -326,7 +369,13 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 scope,
                 top_k
             );
-            let mut mv = state.memvid.lock().await;
+            let mut mv = match state.memvid.try_lock() {
+                Ok(mv) => mv,
+                Err(_) => {
+                    crate::dbg!("recall_scoped:memvid_busy", "returning empty hits");
+                    return Response::ok(serde_json::json!([]));
+                }
+            };
             match mv.search_scoped(&query, top_k as usize, &scope) {
                 Ok(hits) => {
                     let data: Vec<serde_json::Value> = hits
@@ -1052,6 +1101,8 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
         Request::CalculateExpectedUtility {
             action_type,
             action_base_utility,
+            action_class,
+            action_target,
         } => {
             crate::dbg!(
                 "calculate_eu",
@@ -1106,18 +1157,32 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                     Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
                     _ => None,
                 };
-            let bandit_json =
-                match crate::memory::facts::fetch_fact(&state.db, "eu_bandit_state").await {
+            let engine_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_engine_state").await {
                     Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
+                    _ => weights_json.clone(),
+                };
+            calc.load_from_facts(engine_json.as_ref(), weights_json.as_ref());
+
+            // Classify the action for Phase 1 safety ceiling
+            let ac: Option<crate::eu::action_class::ActionClass> = action_class
+                .as_deref()
+                .map(crate::eu::action_class::classify_action);
+            // Load trust-unlock state
+            let trust_unlock_json =
+                match crate::memory::facts::fetch_fact(&state.db, "trust_unlock_state").await {
+                    Ok(Some(raw)) => serde_json::from_str::<crate::eu::action_class::TrustUnlockState>(&raw).ok(),
                     _ => None,
                 };
-            calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
+            let mut eu_result: Option<crate::eu::ExpectedUtilityResult> = None;
             match calc.calculate(
                 &action_type,
                 action_base_utility,
                 &turns,
                 &active_goals,
                 None,
+                ac,
+                trust_unlock_json.as_ref(),
             ) {
                 Ok(result) => {
                     crate::dbg!(
@@ -1126,9 +1191,46 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                         result.eu_score,
                         result.approved
                     );
-                    Response::json(result)
+                    eu_result = Some(result);
                 }
-                Err(e) => Response::err(format!("EU calculation failed: {e}")),
+                Err(e) => return Response::err(format!("EU calculation failed: {e}")),
+            }
+
+            // Log the decision record
+            if let Some(mut result) = eu_result {
+                let meta = crate::eu::ssp::ConversationMeta::from_turns(&turns);
+                let base = crate::eu::gatekeeper_features(
+                    &result.affective_state, &meta,
+                );
+                // Build 30-dim features from trajectory (already updated during calculate())
+                let features = calc.config.engine.trajectory.build_features(&base);
+                let record_id = format!("dec_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+                let final_ac = crate::eu::action_class::classify_action(
+                    action_class.as_deref().unwrap_or(&action_type),
+                );
+                let record = crate::memory::decision_log::DecisionRecord {
+                    id: record_id.clone(),
+                    timestamp: chrono::Utc::now().to_rfc3339(),
+                    session_id: String::new(),
+                    features,
+                    action_type: action_type.clone(),
+                    action_target: action_target.clone().unwrap_or_default(),
+                    action_class: final_ac,
+                    model_score: result.predictive_mean,
+                    model_variance: result.predictive_std * result.predictive_std,
+                    assigned_tier: result.assigned_tier,
+                    policy_ceiling: result.policy_ceiling,
+                    executed: result.assigned_tier <= crate::eu::perceptron::AutonomyTier::T2_Notify,
+                    outcome: None,
+                };
+                {
+                    let mut log = crate::memory::decision_log::DecisionLog::new(&state.data_dir);
+                    log.append(record);
+                }
+                result.record_id = Some(record_id);
+                Response::json(result)
+            } else {
+                Response::err(String::from("EU calculation returned no result"))
             }
         }
 
@@ -1137,6 +1239,7 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             user_response,
             response_latency_ms,
             interruption_cost,
+            record_id,
         } => {
             crate::dbg!(
                 "record_feedback",
@@ -1209,24 +1312,38 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 })
                 .collect();
 
-            // Build calculator with persisted weights.
+            // Build calculator with persisted engine state.
             let weights_json =
                 match crate::memory::facts::fetch_fact(&state.db, "eu_perceptron_weights").await {
                     Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
                     _ => None,
                 };
-            let bandit_json =
-                match crate::memory::facts::fetch_fact(&state.db, "eu_bandit_state").await {
+            let engine_json =
+                match crate::memory::facts::fetch_fact(&state.db, "eu_engine_state").await {
                     Ok(Some(raw)) => serde_json::from_str::<serde_json::Value>(&raw).ok(),
-                    _ => None,
+                    _ => weights_json.clone(),
                 };
             let mut calc = ExpectedUtilityCalculator::new(EuConfig::default());
-            calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
+            calc.load_from_facts(engine_json.as_ref(), weights_json.as_ref());
 
             // Load cognitive parameters for trust-weighted learning
             let mut cognitive = crate::memory::cognitive_params::load_cognitive_params(&state.db)
                 .await
                 .unwrap_or_default();
+
+            // Load persisted CODA beliefs, defaulting to fresh on first use (C5)
+            let mut coda_engine: crate::eu::cognitive::CodaEngine =
+                match crate::memory::facts::fetch_fact(&state.db, "coda_engine").await {
+                    Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
+                    _ => Default::default(),
+                };
+
+            // Load persisted drift monitor state (C5 persistence)
+            if let Ok(Some(raw)) = crate::memory::facts::fetch_fact(&state.db, "drift_monitor").await {
+                if let Ok(dm) = serde_json::from_str::<crate::eu::drift::DriftMonitor>(&raw) {
+                    calc.drift_monitor = dm;
+                }
+            }
 
             let (reward, summary) = calc.process_feedback_cognitive(
                 &action_type,
@@ -1234,20 +1351,15 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                 response_latency_ms,
                 &turns,
                 Some(&mut cognitive),
+                Some(&mut coda_engine),
             );
 
-            // Persist updated weights back to Aurora
-            let (weights_json, bandit_json) = calc.save_to_facts();
+            // Persist updated engine state back to Aurora
+            let engine_json = calc.save_to_facts();
             let _ = crate::memory::facts::upsert_fact_str(
                 &state.db,
-                "eu_perceptron_weights",
-                &serde_json::to_string(&weights_json).unwrap_or_default(),
-            )
-            .await;
-            let _ = crate::memory::facts::upsert_fact_str(
-                &state.db,
-                "eu_bandit_state",
-                &serde_json::to_string(&bandit_json).unwrap_or_default(),
+                "eu_engine_state",
+                &serde_json::to_string(&engine_json).unwrap_or_default(),
             )
             .await;
 
@@ -1255,11 +1367,41 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
             let _ =
                 crate::memory::cognitive_params::save_cognitive_params(&state.db, &cognitive).await;
 
+            // Persist updated CODA beliefs (C5)
+            if let Ok(json) = serde_json::to_string(&coda_engine) {
+                let _ = crate::memory::facts::upsert_fact_str(
+                    &state.db, "coda_engine", &json,
+                ).await;
+            }
+
+            // Persist updated drift monitor state (C5)
+            if let Ok(json) = serde_json::to_string(&calc.drift_monitor) {
+                let _ = crate::memory::facts::upsert_fact_str(
+                    &state.db, "drift_monitor", &json,
+                ).await;
+            }
+
+            // Record outcome in decision log if record_id was provided
+            if let Some(ref rid) = record_id {
+                let feedback = crate::eu::bandit::BanditLearner::classify_response(
+                    &user_response, response_latency_ms,
+                );
+                let outcome = crate::memory::decision_log::Outcome {
+                    feedback,
+                    time_to_engage_ms: Some(response_latency_ms),
+                    user_referenced_action: false,
+                    manual_followup: false,
+                    recorded_at: chrono::Utc::now().to_rfc3339(),
+                };
+                let mut log = crate::memory::decision_log::DecisionLog::new(&state.data_dir);
+                log.record_outcome(rid, outcome);
+            }
+
             crate::dbg!("record_feedback:ok", "reward={:.2} {}", reward, summary);
             Response::ok(serde_json::json!({
                 "reward": reward,
                 "summary": summary,
-                "weights_updated": calc.config.bandit.update_count,
+                "weights_updated": calc.config.engine.update_count,
                 "skipped": false,
                 "presence": presence,
                 "epistemic_trust": cognitive.epistemic_trust,
@@ -1514,6 +1656,182 @@ pub async fn handle(state: &AppState, req: Request) -> Response {
                     "drift '{}' not found in pending list",
                     preference_key
                 ))
+            }
+        }
+
+        // ── Theory of Mind (ToM) Handlers ──
+
+        Request::UpdateEpistemicState {
+            proposition_hash,
+            description,
+            agent_knows,
+            user_knows,
+            user_certainty,
+        } => {
+            crate::dbg!("update_epistemic_state", "prop={:?}", proposition_hash);
+            let ep_state = crate::tom::epistemic::EpistemicState {
+                proposition_hash,
+                description,
+                agent_knows,
+                user_knows,
+                user_certainty,
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            };
+            match crate::tom::epistemic::upsert_epistemic_state(&state.db, &ep_state).await {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetEpistemicDelta { action_description } => {
+            crate::dbg!("get_epistemic_delta", "action={:?}", action_description);
+            match crate::tom::epistemic::get_epistemic_delta(&state.db, &action_description).await {
+                Ok(deltas) => Response::json(deltas),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::RecordTrajectory {
+            action_type,
+            abandoned_steps,
+            successful_steps,
+            context_description,
+        } => {
+            crate::dbg!("record_trajectory", "action={:?}", action_type);
+            let pair = crate::tom::inverse_planner::TrajectoryPair {
+                action_type,
+                abandoned_steps,
+                successful_steps,
+                context_description,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            };
+
+            // Compute weight deltas from the trajectory pair
+            let deltas = crate::tom::inverse_planner::compute_weight_deltas(&pair);
+
+            // Load current weights, apply deltas, save
+            let mut weights = match crate::tom::inverse_planner::load_utility_weights(&state.db).await {
+                Ok(w) => w,
+                Err(_) => crate::tom::stereotypes::UtilityWeights::default(),
+            };
+            crate::tom::inverse_planner::apply_weight_deltas(&mut weights, &deltas);
+
+            match crate::tom::inverse_planner::save_utility_weights(&state.db, &weights).await {
+                Ok(_) => {
+                    // Also persist the trajectory pair
+                    let _ = crate::tom::inverse_planner::record_trajectory_pair(&state.db, &pair).await;
+                    Response::ok(serde_json::json!({
+                        "ok": true,
+                        "weights": weights,
+                        "deltas": deltas,
+                    }))
+                }
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetUtilityWeights => {
+            crate::dbg!("get_utility_weights", "");
+            match crate::tom::inverse_planner::load_utility_weights(&state.db).await {
+                Ok(weights) => Response::json(weights),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::SetUtilityWeights {
+            w_speed,
+            w_thoroughness,
+            w_risk_aversion,
+            w_innovation,
+            competence_estimate,
+        } => {
+            crate::dbg!("set_utility_weights", "");
+            let weights = crate::tom::stereotypes::UtilityWeights {
+                w_speed,
+                w_thoroughness,
+                w_risk_aversion,
+                w_innovation,
+                competence_estimate,
+            };
+            match crate::tom::inverse_planner::save_utility_weights(&state.db, &weights).await {
+                Ok(_) => Response::json(weights),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::GetSecondOrderState => {
+            crate::dbg!("get_second_order_state", "");
+            match crate::tom::second_order::load_second_order(&state.db).await {
+                Ok(state) => Response::json(state),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpdateSecondOrderCapability {
+            capability,
+            user_believes_capable,
+            confidence,
+        } => {
+            crate::dbg!(
+                "update_second_order",
+                "cap={:?} capable={} conf={:.2}",
+                capability,
+                user_believes_capable,
+                confidence
+            );
+            let mut so_state = crate::tom::second_order::load_second_order(&state.db)
+                .await
+                .unwrap_or_default();
+            so_state.update_capability(&capability, user_believes_capable, confidence);
+            match crate::tom::second_order::save_second_order(&state.db, &so_state).await {
+                Ok(_) => Response::json(so_state),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        // ── active_intentions (BDI Intentions) ──
+
+        Request::CreateIntention {
+            id,
+            description,
+            desire,
+            status,
+        } => {
+            crate::dbg!("create_intention", "id={:?} desire={:?}", id, desire);
+            let intention = crate::tom::intentions::Intention {
+                id,
+                description,
+                desire,
+                status,
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+            match crate::tom::intentions::create_intention(&state.db, &intention).await {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::ListIntentions { status } => {
+            crate::dbg!("list_intentions", "status={:?}", status);
+            match crate::tom::intentions::list_intentions(&state.db, &status).await {
+                Ok(items) => Response::json(items),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::UpdateIntentionStatus { id, status } => {
+            crate::dbg!("update_intention_status", "id={:?} status={:?}", id, status);
+            match crate::tom::intentions::update_intention_status(&state.db, &id, &status).await {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
+            }
+        }
+
+        Request::DeleteIntention { id } => {
+            crate::dbg!("delete_intention", "id={:?}", id);
+            match crate::tom::intentions::delete_intention(&state.db, &id).await {
+                Ok(_) => Response::ok(serde_json::json!({ "ok": true })),
+                Err(e) => Response::err(e.to_string()),
             }
         }
 

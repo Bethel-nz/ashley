@@ -109,6 +109,10 @@ describe("AgentLoop", () => {
 		expect(callOrder.indexOf("b_start")).toBeLessThan(
 			callOrder.indexOf("a_end"),
 		);
+		const appendCall = (bridge.send as any).mock.calls
+			.map((call: any[]) => call[0])
+			.find((req: any) => req.op === "append_turn");
+		expect(appendCall.tools_used).toEqual(["tool_a", "tool_b"]);
 	});
 
 	it("executes correct_fact when the LLM issues a correction", async () => {

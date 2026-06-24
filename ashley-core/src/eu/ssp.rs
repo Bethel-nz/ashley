@@ -1,51 +1,38 @@
-// ashley-core/src/eu/ssp.rs
-// Social Signal Processing — non-semantic conversational metadata.
-//
-// Extracts cognitive-load indicators from recent turns:
-//   - Response latency (ms between agent output and user input)
-//   - Message length (character and word count)
-//   - Punctuation density (commas, exclamations per 100 words)
-//   - Deletion ratio proxy (fragmented inputs, repeated words)
-//   - System load proxy (best-effort CPU load, normalized to [0, 1])
-
 use super::ConversationTurn;
 use serde::Serialize;
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::Instant;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 pub struct ConversationMeta {
-    /// Average response latency in ms (lower = higher engagement/arousal)
     pub avg_latency_ms: f32,
-    /// Average message length in characters
     pub avg_length_chars: f32,
-    /// Average word count per message
     pub avg_word_count: f32,
-    /// Punctuation density: commas per 100 words
     pub comma_density: f32,
-    /// Punctuation density: exclamations per 100 words
     pub exclamation_density: f32,
-    /// Caps ratio: fraction of alphabetic chars that are uppercase
     pub caps_ratio: f32,
-    /// Fragmentation score: short single-word replies indicate stress/correction
     pub fragmentation: f32,
-    /// System load normalized to [0, 1]; high load raises interruption cost.
     pub system_load: f32,
 }
 
 impl Default for ConversationMeta {
     fn default() -> Self {
         Self {
-            avg_latency_ms: 5000.0,   // neutral: 5s
-            avg_length_chars: 50.0,   // neutral
-            avg_word_count: 8.0,      // neutral
-            comma_density: 3.0,       // neutral ~3 per 100 words
-            exclamation_density: 0.5, // neutral
-            caps_ratio: 0.05,         // neutral
-            fragmentation: 0.1,       // low fragmentation
-            system_load: 0.0,         // unavailable/idle
+            avg_latency_ms: 5000.0,
+            avg_length_chars: 50.0,
+            avg_word_count: 8.0,
+            comma_density: 3.0,
+            exclamation_density: 0.5,
+            caps_ratio: 0.05,
+            fragmentation: 0.1,
+            system_load: 0.0,
         }
     }
 }
+
+/// Cached system load with 30-second TTL
+static CACHED_LOAD: Mutex<Option<(Instant, f32)>> = Mutex::new(None);
 
 impl ConversationMeta {
     pub fn from_turns(turns: &[ConversationTurn]) -> Self {
@@ -67,7 +54,8 @@ impl ConversationMeta {
             total_latency += turn.latency_ms;
 
             let text = format!("{} {}", turn.user_msg, turn.ashley_msg);
-            let chars = text.len();
+            // chars().count() for character count (handles multi-byte Unicode)
+            let chars = text.chars().count();
             let words: Vec<&str> = text.split_whitespace().collect();
             let word_count = words.len();
 
@@ -80,7 +68,6 @@ impl ConversationMeta {
             total_alpha += alpha.len();
             total_caps += alpha.iter().filter(|c| c.is_uppercase()).count();
 
-            // Fragmentation: single-word or very short user messages
             let user_words: Vec<&str> = turn.user_msg.split_whitespace().collect();
             if user_words.len() <= 2 && turn.user_msg.len() < 15 {
                 fragmented += 1;
@@ -98,33 +85,39 @@ impl ConversationMeta {
                 .clamp(0.0, 50.0),
             caps_ratio: (total_caps as f32 / total_alpha.max(1) as f32).clamp(0.0, 1.0),
             fragmentation: (fragmented as f32 / n).clamp(0.0, 1.0),
-            system_load: read_system_load().unwrap_or(0.0),
+            system_load: read_system_load_cached().unwrap_or(0.0),
         }
     }
 
-    /// Normalize all features to [0, 1] range for perceptron input.
-    /// Higher values generally indicate higher cognitive load / lower interruptibility.
     pub fn normalized_features(&self) -> Vec<f32> {
         vec![
-            // Latency: invert so fast responses = high arousal
-            // 0ms → 1.0, 30000ms → 0.0
             (1.0 - (self.avg_latency_ms / 30000.0)).clamp(0.0, 1.0),
-            // Message length: long messages = high cognitive load
-            // 0 chars → 0.0, 1000 chars → 1.0
             (self.avg_length_chars / 1000.0).clamp(0.0, 1.0),
-            // Word count: many words = high load
             (self.avg_word_count / 100.0).clamp(0.0, 1.0),
-            // Comma density: > 3.2 per 100 words = high load (per research)
             (self.comma_density / 10.0).clamp(0.0, 1.0),
-            // Exclamation density: high = high arousal/stress
             (self.exclamation_density / 10.0).clamp(0.0, 1.0),
-            // Caps ratio: high = high arousal
             self.caps_ratio,
-            // Fragmentation: high = stress/correction state
             self.fragmentation,
-            // System load: high = machine is busy; avoid piling on.
             self.system_load.clamp(0.0, 1.0),
         ]
+    }
+}
+
+/// Read system load with a 30-second TTL cache.
+/// Avoids spawning a `sysctl` process on every call.
+fn read_system_load_cached() -> Option<f32> {
+    let now = Instant::now();
+    if let Ok(mut cache) = CACHED_LOAD.lock() {
+        if let Some((cached_at, value)) = cache.as_ref() {
+            if now.duration_since(*cached_at).as_secs() < 30 {
+                return Some(*value);
+            }
+        }
+        let fresh = read_system_load()?;
+        *cache = Some((now, fresh));
+        Some(fresh)
+    } else {
+        read_system_load()
     }
 }
 
@@ -172,11 +165,7 @@ mod tests {
         let turns = vec![make_turn("hello", "hi", 500)];
         let meta = ConversationMeta::from_turns(&turns);
         let feats = meta.normalized_features();
-        // Fast latency (500ms) should give high inverted score
-        assert!(
-            feats[0] > 0.9,
-            "fast latency should be near 1.0 when inverted"
-        );
+        assert!(feats[0] > 0.9, "fast latency should be near 1.0 when inverted");
     }
 
     #[test]
@@ -191,10 +180,7 @@ mod tests {
         let meta = ConversationMeta::from_turns(&turns);
         assert!(meta.avg_word_count > 10.0);
         let feats = meta.normalized_features();
-        assert!(
-            feats[2] > 0.1,
-            "word count feature should reflect long message"
-        );
+        assert!(feats[2] > 0.1, "word count feature should reflect long message");
     }
 
     #[test]
@@ -205,10 +191,7 @@ mod tests {
             100,
         )];
         let meta = ConversationMeta::from_turns(&turns);
-        assert!(
-            meta.comma_density > 3.0,
-            "comma density should exceed 3.2 threshold"
-        );
+        assert!(meta.comma_density > 3.0, "comma density should exceed 3.2 threshold");
         assert!(meta.exclamation_density > 0.0);
     }
 
@@ -216,10 +199,7 @@ mod tests {
     fn test_ssp_fragmentation() {
         let turns = vec![make_turn("stop", "OK", 50), make_turn("no", "OK", 50)];
         let meta = ConversationMeta::from_turns(&turns);
-        assert!(
-            meta.fragmentation > 0.5,
-            "short replies should be flagged as fragmented"
-        );
+        assert!(meta.fragmentation > 0.5, "short replies should be flagged as fragmented");
     }
 
     #[test]
@@ -229,7 +209,6 @@ mod tests {
             ..ConversationMeta::default()
         };
         let feats = meta.normalized_features();
-
         assert_eq!(feats.len(), 8);
         assert_eq!(feats[7], 0.75);
     }
@@ -237,6 +216,14 @@ mod tests {
     #[test]
     fn test_ssp_empty_turns() {
         let meta = ConversationMeta::from_turns(&[]);
-        assert_eq!(meta.avg_latency_ms, 5000.0); // default
+        assert_eq!(meta.avg_latency_ms, 5000.0);
+    }
+
+    #[test]
+    fn test_system_load_cache_ttl() {
+        CACHED_LOAD.lock().unwrap().take();
+        let first = read_system_load_cached();
+        let second = read_system_load_cached();
+        assert_eq!(first, second, "cache should return same value within TTL");
     }
 }

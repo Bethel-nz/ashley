@@ -21,16 +21,16 @@ function MetricRow(props: {
 	);
 }
 
-export function StateTab() {
+export function StateTab(props: { vertical?: boolean }) {
 	const { state } = useTui();
 	const dims = useTerminalDimensions();
-	const compact = () => dims().width < 110;
-	const barWidth = () => (compact() ? 12 : 18);
-	const listBarWidth = () => (compact() ? 10 : 14);
+	const compact = () => props.vertical || dims().width < 110;
+	const barWidth = () => (props.vertical ? 10 : compact() ? 12 : 18);
+	const listBarWidth = () => (props.vertical ? 8 : compact() ? 10 : 14);
 	const s = state.metrics;
 
 	return (
-		<box flexDirection={compact() ? "column" : "row"} gap={compact() ? 1 : 4}>
+		<box flexDirection={compact() ? "column" : "row"} gap={1}>
 			{/* Left Column: Emotion & EU */}
 			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
 				<SectionTitle title="emotion" />

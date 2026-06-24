@@ -1,52 +1,120 @@
-// ashley-core/src/eu/drift.rs
-// Value Drift Monitoring
-//
-// Detects when a user's observed behavior diverges from their established
-// preferences (stored as learned patterns or CODA beliefs). This prevents
-// Ashley from relying on outdated assumptions.
-//
-// Core mechanism:
-//   1. Track stated preferences (from LearnedPatterns + CognitiveParams)
-//   2. Observe recent behavior (from conversation turns)
-//   3. Detect contradictions via embedding similarity + signal words
-//   4. Flag drift if confidence exceeds threshold
-//   5. Require explicit confirmation before overwriting high-weight patterns
-
-use crate::memory::turns::Turn;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// A detected value drift between stated preference and observed behavior.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DriftSignal {
-    /// What preference is being contradicted (e.g. "prefers_brevity").
     pub preference_key: String,
-    /// Human-readable description of the drift.
     pub description: String,
-    /// Confidence in [0.0, 1.0] that this is a real drift (not noise).
     pub confidence: f32,
-    /// The old assumed value (e.g. "true" or "0.8").
     pub old_value: String,
-    /// The new observed value.
     pub new_value: String,
-    /// Number of recent turns supporting the new behavior.
     pub evidence_count: u32,
-    /// ISO timestamp of detection.
     pub detected_at: String,
-    /// Whether the user has explicitly confirmed this drift.
     pub confirmed: bool,
 }
 
-/// Drift monitor that compares stated beliefs against observed behavior.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CusumState {
+    pub deltas: Vec<f64>,
+    pub idx: usize,
+    pub filled: bool,
+    pub mean: f64,
+    pub std: f64,
+    pub g_plus: f64,
+    pub g_minus: f64,
+    pub current_direction: Option<bool>,
+    pub flagged: bool,
+}
+
+impl CusumState {
+    fn new() -> Self {
+        Self {
+            deltas: vec![0.0f64; 50],
+            idx: 0,
+            filled: false,
+            mean: 0.0,
+            std: 0.05,
+            g_plus: 0.0,
+            g_minus: 0.0,
+            current_direction: None,
+            flagged: false,
+        }
+    }
+
+    fn observe(&mut self, delta: f64, belief_logit: f64) -> Option<bool> {
+        self.deltas[self.idx] = delta;
+        self.idx = (self.idx + 1) % 50;
+        if self.idx == 0 {
+            self.filled = true;
+        }
+
+        let n = if self.filled { 50 } else { self.idx };
+        if n < 10 {
+            return None;
+        }
+
+        let slice = if self.filled {
+            &self.deltas
+        } else {
+            &self.deltas[..self.idx]
+        };
+
+        let sum: f64 = slice.iter().sum();
+        self.mean = sum / n as f64;
+
+        let variance: f64 = slice.iter().map(|d| (d - self.mean).powi(2)).sum::<f64>() / n as f64;
+        self.std = variance.sqrt().max(0.05);
+
+        let normalized_delta = (delta - self.mean) / self.std;
+        let k = 0.5;
+        let h = 4.0;
+
+        self.g_plus = (self.g_plus + normalized_delta - k).max(0.0);
+        self.g_minus = (self.g_minus - normalized_delta - k).max(0.0);
+
+        if self.flagged {
+            return None;
+        }
+
+        if self.g_plus > h || self.g_minus > h {
+            // Determine if this changepoint contradicts the current belief
+            let against_belief = if belief_logit > 0.5 {
+                self.g_minus > h
+            } else if belief_logit < -0.5 {
+                self.g_plus > h
+            } else {
+                // No strong belief — flag both directions
+                true
+            };
+
+            if against_belief {
+                self.flagged = true;
+                return Some(self.g_minus > h);
+            }
+        }
+
+        None
+    }
+
+    fn len(&self) -> u32 {
+        if self.filled { 50 } else { self.idx as u32 }
+    }
+
+    fn reset(&mut self) {
+        self.g_plus = 0.0;
+        self.g_minus = 0.0;
+        self.flagged = false;
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DriftMonitor {
-    /// Minimum confidence to flag a drift for confirmation.
     pub flag_threshold: f32,
-    /// Minimum number of evidence turns before considering drift.
     pub min_evidence: u32,
-    /// Window of recent turns to analyze.
     pub window_size: usize,
-    /// Currently flagged drifts awaiting confirmation.
     pub flagged: Vec<DriftSignal>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub cusum_states: HashMap<String, CusumState>,
 }
 
 impl Default for DriftMonitor {
@@ -56,85 +124,61 @@ impl Default for DriftMonitor {
             min_evidence: 3,
             window_size: 20,
             flagged: Vec::new(),
+            cusum_states: HashMap::new(),
         }
     }
 }
 
 impl DriftMonitor {
-    /// Scan recent turns for behavior that contradicts established preferences.
-    ///
-    /// Returns newly detected drift signals (not yet in `flagged`).
-    pub fn detect_drift(
+    /// Observe a new evidence delta for a belief stream.
+    /// `delta` = log_likelihood_ratio * trust_weight (the signed evidence).
+    /// `belief_logit` = current logit value of the belief.
+    /// Returns a signal if a changepoint is detected against the belief direction.
+    pub fn observe_evidence(
         &mut self,
-        turns: &[Turn],
-        beliefs: &HashMap<String, f32>, // key → probability [0,1]
-    ) -> Vec<DriftSignal> {
-        let mut new_signals = Vec::new();
-
-        if turns.len() < self.min_evidence as usize {
-            return new_signals;
+        belief_key: &str,
+        delta: f64,
+        belief_logit: f64,
+    ) -> Option<DriftSignal> {
+        // Check already-flagged before taking the mutable entry borrow
+        if self.already_flagged(belief_key) {
+            let state = self
+                .cusum_states
+                .entry(belief_key.to_string())
+                .or_insert_with(CusumState::new);
+            let _ = state.observe(delta, belief_logit);
+            return None;
         }
 
-        let recent = &turns[turns.len().saturating_sub(self.window_size)..];
+        let state = self
+            .cusum_states
+            .entry(belief_key.to_string())
+            .or_insert_with(CusumState::new);
 
-        // Check each known preference belief for contradictions
-        for (belief_key, old_prob) in beliefs {
-            let signal = match belief_key.as_str() {
-                "prefers_brevity" => self.check_contradiction(
-                    recent,
-                    *old_prob,
-                    "brevity",
-                    &["long", "detailed", "explain", "elaborate", "more context"],
-                    &["short", "brief", "quick", "tl;dr", "sum it up"],
+        if let Some(going_negative) = state.observe(delta, belief_logit) {
+            let old_val = if belief_logit > 0.0 { "true" } else { "false" };
+            let new_val = if going_negative { "false" } else { "true" };
+            let confidence = (state.g_plus.max(state.g_minus) / 4.0).min(1.0) as f32;
+
+            let signal = DriftSignal {
+                preference_key: belief_key.to_string(),
+                description: format!(
+                    "User's preference for '{}' appears to have shifted from {} to {}",
+                    belief_key, old_val, new_val
                 ),
-                "prefers_proactive" => self.check_contradiction(
-                    recent,
-                    *old_prob,
-                    "proactivity",
-                    &["wait", "don't", "stop", "hold on", "not now"],
-                    &["go ahead", "do it", "yes please", "help me"],
-                ),
-                "tolerates_interruptions" => self.check_contradiction(
-                    recent,
-                    *old_prob,
-                    "interruptions",
-                    &["annoying", "disruptive", "don't interrupt", "let me focus"],
-                    &["feel free", "interrupt", "notify me", "keep me posted"],
-                ),
-                _ => continue,
+                confidence: confidence.clamp(0.0, 1.0),
+                old_value: old_val.to_string(),
+                new_value: new_val.to_string(),
+                evidence_count: state.len(),
+                detected_at: chrono::Utc::now().to_rfc3339(),
+                confirmed: false,
             };
-
-            if let Some((confidence, evidence_count, new_direction)) = signal {
-                let old_val = if *old_prob > 0.5 { "true" } else { "false" };
-                let new_val = if new_direction { "true" } else { "false" };
-
-                if confidence >= self.flag_threshold
-                    && old_val != new_val
-                    && !self.already_flagged(belief_key)
-                {
-                    new_signals.push(DriftSignal {
-                        preference_key: belief_key.clone(),
-                        description: format!(
-                            "User's preference for '{}' appears to have shifted from {} to {}",
-                            belief_key, old_val, new_val
-                        ),
-                        confidence,
-                        old_value: old_val.to_string(),
-                        new_value: new_val.to_string(),
-                        evidence_count,
-                        detected_at: chrono::Utc::now().to_rfc3339(),
-                        confirmed: false,
-                    });
-                }
-            }
+            self.flagged.push(signal.clone());
+            return Some(signal);
         }
-
-        self.flagged.extend(new_signals.clone());
-        new_signals
+        None
     }
 
-    /// Confirm a flagged drift, allowing the system to update its beliefs.
-    #[allow(dead_code)]
     pub fn confirm_drift(&mut self, preference_key: &str) -> Option<DriftSignal> {
         if let Some(idx) = self
             .flagged
@@ -143,14 +187,15 @@ impl DriftMonitor {
         {
             let mut signal = self.flagged.remove(idx);
             signal.confirmed = true;
+            if let Some(state) = self.cusum_states.get_mut(preference_key) {
+                state.reset();
+            }
             Some(signal)
         } else {
             None
         }
     }
 
-    /// Dismiss a flagged drift as noise / temporary.
-    #[allow(dead_code)]
     pub fn dismiss_drift(&mut self, preference_key: &str) -> bool {
         if let Some(idx) = self
             .flagged
@@ -158,13 +203,15 @@ impl DriftMonitor {
             .position(|d| d.preference_key == preference_key)
         {
             self.flagged.remove(idx);
+            if let Some(state) = self.cusum_states.get_mut(preference_key) {
+                state.reset();
+            }
             true
         } else {
             false
         }
     }
 
-    /// Get all currently flagged (unconfirmed) drifts.
     pub fn pending_drifts(&self) -> Vec<&DriftSignal> {
         self.flagged.iter().filter(|d| !d.confirmed).collect()
     }
@@ -173,62 +220,9 @@ impl DriftMonitor {
         self.flagged.iter().any(|d| d.preference_key == key)
     }
 
-    /// Check if recent behavior contradicts an established preference.
-    ///
-    /// Returns (confidence, evidence_count, new_direction) if contradiction detected.
-    fn check_contradiction(
-        &self,
-        turns: &[Turn],
-        old_prob: f32,
-        _label: &str,
-        contra_keywords: &[&str],
-        pro_keywords: &[&str],
-    ) -> Option<(f32, u32, bool)> {
-        let old_direction = old_prob > 0.5; // true = preference is active
-
-        let mut contra_count = 0u32;
-        let mut pro_count = 0u32;
-
-        for turn in turns {
-            let msg = turn.user_msg.to_lowercase();
-            if contra_keywords.iter().any(|kw| msg.contains(kw)) {
-                contra_count += 1;
-            }
-            if pro_keywords.iter().any(|kw| msg.contains(kw)) {
-                pro_count += 1;
-            }
-        }
-
-        let total_signals = contra_count + pro_count;
-        if total_signals < self.min_evidence {
-            return None;
-        }
-
-        // If old preference was "true" (e.g. prefers brevity), and we see
-        // many "long", "detailed" signals → contradiction
-        let new_direction = if old_direction {
-            pro_count > contra_count
-        } else {
-            contra_count > pro_count
-        };
-
-        // Don't flag if no real change
-        if new_direction == old_direction {
-            return None;
-        }
-
-        // Confidence = ratio of supporting signals to total signals,
-        // weighted by how many turns we analyzed
-        let signal_ratio = if old_direction {
-            contra_count as f32 / total_signals as f32
-        } else {
-            pro_count as f32 / total_signals as f32
-        };
-
-        let coverage = (total_signals as f32 / turns.len() as f32).min(1.0);
-        let confidence = signal_ratio * 0.7 + coverage * 0.3;
-
-        Some((confidence.clamp(0.0, 1.0), total_signals, !old_direction))
+    /// Reset a belief's logit toward 0 (spec: logit *= 0.25).
+    pub fn reset_belief_logit(&self, logit: f64) -> f64 {
+        logit * 0.25
     }
 }
 
@@ -236,116 +230,119 @@ impl DriftMonitor {
 mod tests {
     use super::*;
 
-    fn make_turn(msg: &str) -> Turn {
-        Turn {
-            id: "1".into(),
-            session_id: "s".into(),
-            user_msg: msg.into(),
-            ashley_msg: "ok".into(),
-            tools_used: vec![],
-            created_at: chrono::Utc::now().to_rfc3339(),
+    #[test]
+    fn test_cusum_detects_direction_change() {
+        let mut monitor = DriftMonitor::default();
+
+        // 30 positive deltas (consistent with belief logit > 0)
+        for _ in 0..30 {
+            let signal = monitor.observe_evidence("prefers_brevity", 1.0, 2.0);
+            assert!(signal.is_none(), "positive deltas should not trigger drift");
+        }
+
+        // 10 negative deltas (against belief direction)
+        let mut last_signal = None;
+        for _ in 0..10 {
+            let signal = monitor.observe_evidence("prefers_brevity", -1.0, 2.0);
+            if signal.is_some() {
+                last_signal = signal;
+            }
+        }
+
+        assert!(
+            last_signal.is_some(),
+            "negative deltas after positive should trigger drift"
+        );
+        if let Some(signal) = last_signal {
+            assert_eq!(signal.preference_key, "prefers_brevity");
+            assert_eq!(signal.old_value, "true");
+            assert_eq!(signal.new_value, "false");
         }
     }
 
     #[test]
-    fn test_detect_drift_brevity_shift() {
+    fn test_noisy_zero_mean_no_flag() {
         let mut monitor = DriftMonitor::default();
-        let mut beliefs = HashMap::new();
-        beliefs.insert("prefers_brevity".to_string(), 0.8); // User used to prefer brevity
 
-        // Now user keeps asking for detailed explanations
-        let turns = vec![
-            make_turn("Can you give me more context?"),
-            make_turn("I need a detailed explanation"),
-            make_turn("Elaborate on that please"),
-        ];
+        let mut rng_seed = 12345u64;
+        let mut next_f32 = || -> f64 {
+            rng_seed = rng_seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (rng_seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
 
-        let signals = monitor.detect_drift(&turns, &beliefs);
-        assert_eq!(signals.len(), 1);
-        assert_eq!(signals[0].preference_key, "prefers_brevity");
-        assert!(signals[0].confidence > 0.5);
-        assert_eq!(signals[0].old_value, "true");
-        assert_eq!(signals[0].new_value, "false");
+        for _ in 0..200 {
+            let signal = monitor.observe_evidence("prefers_brevity", next_f32() * 0.2, 0.0);
+            assert!(signal.is_none(), "zero-mean noise should not trigger drift");
+        }
     }
 
     #[test]
-    fn test_no_drift_when_consistent() {
+    fn test_confirm_resets_signal() {
         let mut monitor = DriftMonitor::default();
-        let mut beliefs = HashMap::new();
-        beliefs.insert("prefers_brevity".to_string(), 0.8);
 
-        // User still wants brief answers
-        let turns = vec![
-            make_turn("Short version please"),
-            make_turn("Quick summary"),
-            make_turn("tl;dr"),
-        ];
+        for _ in 0..30 {
+            monitor.observe_evidence("prefers_proactive", 1.0, 2.0);
+        }
 
-        let signals = monitor.detect_drift(&turns, &beliefs);
-        assert!(signals.is_empty());
-    }
+        for _ in 0..10 {
+            let _ = monitor.observe_evidence("prefers_proactive", -1.0, 2.0);
+        }
 
-    #[test]
-    fn test_insufficient_evidence_no_drift() {
-        let mut monitor = DriftMonitor::default();
-        monitor.min_evidence = 5;
-        let mut beliefs = HashMap::new();
-        beliefs.insert("prefers_brevity".to_string(), 0.8);
-
-        // Only 3 contradiction signals, below min_evidence
-        let turns = vec![
-            make_turn("More context please"),
-            make_turn("Explain in detail"),
-            make_turn("Long version"),
-        ];
-
-        let signals = monitor.detect_drift(&turns, &beliefs);
-        assert!(signals.is_empty());
-    }
-
-    #[test]
-    fn test_confirm_and_dismiss_drift() {
-        let mut monitor = DriftMonitor::default();
-        let mut beliefs = HashMap::new();
-        beliefs.insert("prefers_proactive".to_string(), 0.8);
-
-        let turns = vec![
-            make_turn("Wait, don't do that"),
-            make_turn("Stop interrupting me"),
-            make_turn("Not now, hold on"),
-        ];
-
-        let signals = monitor.detect_drift(&turns, &beliefs);
-        assert_eq!(signals.len(), 1);
         assert_eq!(monitor.pending_drifts().len(), 1);
 
-        // Confirm
         let confirmed = monitor.confirm_drift("prefers_proactive");
         assert!(confirmed.is_some());
         assert!(confirmed.unwrap().confirmed);
         assert!(monitor.pending_drifts().is_empty());
+    }
 
-        // Dismiss non-existent
-        assert!(!monitor.dismiss_drift("nonexistent"));
+    #[test]
+    fn test_dismiss_does_not_confirm() {
+        let mut monitor = DriftMonitor::default();
+
+        for _ in 0..30 {
+            monitor.observe_evidence("prefers_brevity", 1.0, 2.0);
+        }
+
+        for _ in 0..10 {
+            let _ = monitor.observe_evidence("prefers_brevity", -1.0, 2.0);
+        }
+
+        assert_eq!(monitor.pending_drifts().len(), 1);
+
+        let dismissed = monitor.dismiss_drift("prefers_brevity");
+        assert!(dismissed);
+        assert!(monitor.pending_drifts().is_empty());
+
+        // Can re-flag after dismiss
+        for _ in 0..10 {
+            let _ = monitor.observe_evidence("prefers_brevity", -1.0, 2.0);
+        }
+        assert!(!monitor.pending_drifts().is_empty());
     }
 
     #[test]
     fn test_drift_not_double_flagged() {
         let mut monitor = DriftMonitor::default();
-        let mut beliefs = HashMap::new();
-        beliefs.insert("prefers_brevity".to_string(), 0.8);
 
-        let turns = vec![
-            make_turn("I need a detailed explanation"),
-            make_turn("Elaborate please"),
-            make_turn("More context"),
-        ];
+        for _ in 0..30 {
+            monitor.observe_evidence("prefers_brevity", 1.0, 2.0);
+        }
 
-        let s1 = monitor.detect_drift(&turns, &beliefs);
-        assert_eq!(s1.len(), 1);
+        let mut signals_found = 0;
+        for _ in 0..20 {
+            if monitor
+                .observe_evidence("prefers_brevity", -1.0, 2.0)
+                .is_some()
+            {
+                signals_found += 1;
+            }
+        }
 
-        // Second detection should not re-flag
-        let s2 = monitor.detect_drift(&turns, &beliefs);
-        assert!(s2.is_empty());
+        assert_eq!(
+            signals_found, 1,
+            "should only flag once, got {}",
+            signals_found
+        );
     }
 }

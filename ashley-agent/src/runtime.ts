@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { AshleyBridge } from "./bridge";
+import { MODEL_EXECUTOR, MODEL_MAIN } from "./constants";
 import { PlanExecutor } from "./executor";
 import { callLLM } from "./llm";
 import { AgentLoop } from "./loop";
@@ -7,6 +8,26 @@ import { registerBuiltins } from "./tools/builtin";
 import { ToolManager } from "./tools/manager";
 import { ToolRegistry, type ApprovalFn } from "./tools/registry";
 import { ensureWikiDirs } from "./tools/wiki";
+
+const COMPLEX_TASK_PATTERN =
+	/\b(implement|refactor|debug|review|architecture|plan|analyze|research|compare|investigate|fix|build|deploy|design|optimize)\b/i;
+
+/**
+ * Production model router. Trivial/simple turns go to Scout (cheap, fast,
+ * function-call reliable); complex turns that may need plan_and_run go to
+ * MODEL_MAIN. The freeform-escalation case is handled inside loop.ts —
+ * when it fires we force MODEL_MAIN regardless of the user message.
+ */
+function pickTurnModel(input: {
+	userMessage: string;
+	isTrivial: boolean;
+	freeformEscalating: boolean;
+}): string {
+	if (input.freeformEscalating) return MODEL_MAIN;
+	if (input.isTrivial) return MODEL_EXECUTOR;
+	if (COMPLEX_TASK_PATTERN.test(input.userMessage)) return MODEL_MAIN;
+	return MODEL_EXECUTOR;
+}
 
 export interface AshleyRuntime {
 	bridge: AshleyBridge;
@@ -82,6 +103,7 @@ export async function startAshleyRuntime(
 		toolManager,
 		sessionId: options.sessionId ?? `session-${Date.now()}`,
 		callLLM,
+		pickModel: pickTurnModel,
 		approve: options.approve,
 		onToken: options.onToken,
 	});

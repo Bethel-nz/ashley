@@ -88,15 +88,16 @@ export class AshleyBridge {
 			const startedAt = Date.now();
 			const requestPreview = previewRequest(request);
 			const timer = setTimeout(() => {
-				const idx = this.queue.findIndex((e) => e.timer === timer);
-				const pending = idx !== -1 ? this.queue.splice(idx, 1)[0] : undefined;
 				console.error("[bridge:timeout]", {
 					id,
 					op,
 					elapsedMs: Date.now() - startedAt,
 					queueDepth: this.queue.length,
-					request: pending?.requestPreview ?? requestPreview,
+					request: requestPreview,
 				});
+				// Keep the entry in the FIFO queue. The IPC protocol has no response
+				// ids, so removing a timed-out request would let a late response
+				// resolve the wrong later request.
 				reject(new Error(`bridge request timed out after 60s: ${op}#${id}`));
 			}, 60_000);
 

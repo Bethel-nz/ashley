@@ -55,7 +55,8 @@ export interface ResumeOptions {
 const DEBUG = !!process.env.ASHLEY_DEBUG;
 function dbg(label: string, data?: unknown) {
 	if (!DEBUG) return;
-	console.error(
+	// Diagnostic, not an error — keep it off stderr so [ERR] stays meaningful.
+	console.log(
 		`\x1b[2m[dbg:${label}]\x1b[0m`,
 		data === undefined ? "" : JSON.stringify(data, null, 2),
 	);

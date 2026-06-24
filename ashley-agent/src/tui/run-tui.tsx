@@ -13,6 +13,12 @@ import { ToolManager } from "../tools/manager";
 import { ToolRegistry, type ApprovalFn } from "../tools/registry";
 import { ensureWikiDirs } from "../tools/wiki";
 import { IdleEngine } from "../idle";
+import {
+	IDLE_BASE_MIN,
+	IDLE_COOLDOWN_MIN,
+	IDLE_JITTER_MIN,
+	IDLE_MAX_UNRESPONDED,
+} from "../constants";
 import { VoiceSession } from "../voice/voice-session";
 import { loadVoiceConfig } from "../voice/config";
 import { ElevenLabsTtsProvider } from "../voice/providers/elevenlabs-tts";
@@ -22,6 +28,26 @@ import { attachFileLogger, defaultLogPath } from "../logger";
 import { createTuiState } from "./state";
 import { TuiContext } from "./context";
 import { App } from "./app";
+
+function envFlag(value: string | undefined, fallback: boolean): boolean {
+	if (value == null) return fallback;
+	const normalized = value.trim().toLowerCase();
+	if (["1", "true", "yes", "on"].includes(normalized)) return true;
+	if (["0", "false", "no", "off"].includes(normalized)) return false;
+	return fallback;
+}
+
+function formatMinutes(value: number): string {
+	if (value < 1) return `${Math.round(value * 60)}s`;
+	return Number.isInteger(value) ? `${value}m` : `${value.toFixed(1)}m`;
+}
+
+function idleWindowLabel(): string {
+	const low = Math.max(0.25, IDLE_BASE_MIN - IDLE_JITTER_MIN);
+	const high = Math.max(low, IDLE_BASE_MIN + IDLE_JITTER_MIN);
+	if (Math.abs(high - low) < Number.EPSILON) return `armed ${formatMinutes(low)}`;
+	return `armed ${formatMinutes(low)}-${formatMinutes(high)}`;
+}
 
 // Start ashley-core with output suppressed (TUI owns the terminal)
 async function startCoreSilent(socketPath: string): Promise<ChildProcess> {
@@ -237,6 +263,15 @@ export async function runTui() {
 	});
 	const store = createTuiState();
 	const { state, actions } = store;
+	const idleEnabled = envFlag(process.env.ASHLEY_IDLE, true);
+	const idleShadowMode = envFlag(process.env.ASHLEY_IDLE_SHADOW_MODE, false);
+	actions.setIdleStatus({
+		enabled: idleEnabled,
+		nextFire: idleEnabled ? idleWindowLabel() : "off",
+		cooldown: formatMinutes(IDLE_COOLDOWN_MIN),
+		maxUnresponded: IDLE_MAX_UNRESPONDED,
+		shadowMode: idleShadowMode,
+	});
 
 	// OpenTUI explicitly does NOT auto-handle uncaught errors (see Lifecycle
 	// docs). We must — otherwise an unhandled throw bypasses renderer.destroy()
@@ -257,6 +292,9 @@ export async function runTui() {
 	let currentAssistantId: string | null = null;
 	let toolStartTimes = new Map<string, number>();
 	let streamedThisTurn = false;
+	let assistantRenderBuffer = "";
+	let assistantTokenQueue = "";
+	let assistantDrain: Promise<void> | null = null;
 
 	// Single entry point for every loop.turn — owns the isGenerating/mode/tool
 	// lifecycle so the user can always see whether work is in flight, including
@@ -271,6 +309,9 @@ export async function runTui() {
 		actions.setGenerating(true);
 		actions.setMode("thinking");
 		currentAssistantId = null;
+		assistantRenderBuffer = "";
+		assistantTokenQueue = "";
+		assistantDrain = null;
 		streamedThisTurn = false;
 		ttsChunkBuffer = "";
 		spokenCharsThisTurn = 0;
@@ -286,6 +327,7 @@ export async function runTui() {
 			return undefined;
 		} finally {
 			flushTokenSpeech();
+			await waitForAssistantDrain();
 			actions.setGenerating(false);
 			actions.setMode("idle");
 			actions.clearTools();
@@ -295,6 +337,11 @@ export async function runTui() {
 	const submitMessage = async (text: string) => {
 		if (!text.trim()) return;
 		actions.appendUserMessage(text);
+		const idleFeedback = idle?.noteUserActivity(text);
+		if (idleFeedback?.rejected && text.trim().split(/\s+/).length <= 4) {
+			actions.appendAssistantMessage("Got it — I'll leave that alone.");
+			return;
+		}
 		const reply = await runTurn(text);
 		// onToken streams provider chunks when available. Some model/provider
 		// paths return only a final string; animate that so the TUI still feels
@@ -326,9 +373,11 @@ export async function runTui() {
 	const socketPath = process.env.ASHLEY_SOCKET_PATH ?? "/tmp/ashley.sock";
 	const dataDir = process.env.ASHLEY_DATA_DIR ?? `${process.env.HOME}/.ashley`;
 
+	actions.setHydration("booting", "starting core", { core: "running" });
 	try {
 		core = await startCoreSilent(socketPath);
 	} catch (e: any) {
+		actions.setHydration("error", "core failed", { core: "error" });
 		actions.appendSystemMessage(`Core failed: ${e.message}`);
 		// renderer.destroy() runs onDestroy (which is a no-op here since core
 		// is null and idle/voice haven't been created yet) then restores the
@@ -340,7 +389,16 @@ export async function runTui() {
 
 	// ── 3. Connect bridge and build runtime ─────────────────────────────────
 	const bridge = new AshleyBridge(socketPath);
-	await bridge.connect();
+	actions.setHydration("connecting", "connecting bridge", { core: "done", bridge: "running" });
+	try {
+		await bridge.connect();
+	} catch (e: any) {
+		actions.setHydration("error", "bridge failed", { bridge: "error" });
+		actions.appendSystemMessage(`Bridge failed: ${e?.message ?? String(e)}`);
+		process.exitCode = 1;
+		renderer.destroy();
+		return;
+	}
 	bridge.onPush((event) => {
 		if (event.op === "core_telemetry") {
 			actions.applyTelemetrySnapshot(event.data);
@@ -353,18 +411,13 @@ export async function runTui() {
 		}
 	});
 
-	const telemetry = await bridge.send({ op: "get_core_telemetry" });
-	if (telemetry.ok) {
-		actions.applyTelemetrySnapshot(telemetry.data);
-	}
-
-	await loadPersistedPlanHistory();
-
-	await bridge.send({
-		op: "upsert_fact",
-		key: "last_session_at",
-		value: new Date().toISOString(),
+	actions.setHydration("loading", "loading memory", {
+		bridge: "done",
+		telemetry: "running",
+		plans: "running",
+		session: "running",
 	});
+	void hydrateInitialData();
 
 	ensureWikiDirs();
 	const registry = new ToolRegistry();
@@ -373,12 +426,13 @@ export async function runTui() {
 	});
 	const toolManager = new ToolManager(registry, bridge);
 	registerBuiltins(registry, bridge, executor, toolManager);
+	const sessionId = `session-${Date.now()}`;
 
 	const loop = new AgentLoop({
 		bridge,
 		registry,
 		toolManager,
-		sessionId: `session-${Date.now()}`,
+		sessionId,
 		callLLM,
 		approve: async (name, input) => {
 			if (name === "observe_screen") return true;
@@ -396,14 +450,7 @@ export async function runTui() {
 		onToken: (token) => {
 			streamedThisTurn = true;
 			queueTokenForSpeech(token);
-			if (!currentAssistantId) {
-				currentAssistantId = actions.appendAssistantMessage(token);
-			} else {
-				const msg = state.messages.find((m) => m.id === currentAssistantId);
-				if (msg) {
-					actions.updateAssistantMessage(currentAssistantId, msg.content + token);
-				}
-			}
+			queueAssistantText(token);
 		},
 		onToolContextChange: (event) => {
 			actions.setActiveTools(event.active, {
@@ -429,21 +476,62 @@ export async function runTui() {
 
 	async function emitAssistantText(text: string) {
 		if (!text) return;
+		queueAssistantText(text);
+		await waitForAssistantDrain();
+	}
+
+	function queueAssistantText(text: unknown) {
+		const normalized = normalizeStreamText(text);
+		if (!normalized) return;
+		assistantTokenQueue += normalized;
+		if (!assistantDrain) {
+			startAssistantDrain();
+		}
+	}
+
+	function normalizeStreamText(value: unknown): string {
+		if (typeof value === "string") return value;
+		if (value == null) return "";
+		if (Array.isArray(value)) {
+			return value.map(normalizeStreamText).join("");
+		}
+		if (typeof value === "object") {
+			const data = value as any;
+			if (typeof data.text === "string") return data.text;
+			if (typeof data.content === "string") return data.content;
+			if (typeof data.delta === "string") return data.delta;
+			return "";
+		}
+		return String(value);
+	}
+
+	function startAssistantDrain() {
+		assistantDrain = drainAssistantText().finally(() => {
+			assistantDrain = null;
+			if (assistantTokenQueue.length > 0) {
+				startAssistantDrain();
+			}
+		});
+	}
+
+	async function waitForAssistantDrain() {
+		while (assistantDrain) {
+			await assistantDrain;
+		}
+	}
+
+	async function drainAssistantText() {
 		if (!currentAssistantId) {
 			currentAssistantId = actions.appendAssistantMessage("");
 		}
 
-		let rendered = "";
-		for (const chunk of chunkText(text)) {
-			rendered += chunk;
-			actions.updateAssistantMessage(currentAssistantId, rendered);
-			await Bun.sleep(18);
+		while (assistantTokenQueue.length > 0) {
+			const char = assistantTokenQueue[0] ?? "";
+			assistantTokenQueue = assistantTokenQueue.slice(1);
+			assistantRenderBuffer += char;
+			actions.updateAssistantMessage(currentAssistantId, assistantRenderBuffer);
+			await Bun.sleep(char === "\n" ? 18 : char === " " ? 4 : 8);
 		}
-	}
-
-	function chunkText(text: string): string[] {
-		const chunks = text.match(/.{1,10}(?:\s|$)|\S+\s?/g);
-		return chunks && chunks.length > 0 ? chunks : [text];
 	}
 
 	function summarizeToolResult(name: string, result: unknown): string {
@@ -464,10 +552,66 @@ export async function runTui() {
 		return "done";
 	}
 
-	async function loadPersistedPlanHistory() {
+	async function hydrateInitialData() {
+		const startedAt = Date.now();
+		const telemetryLoad = bridge
+			.send({ op: "get_core_telemetry" })
+			.then((telemetry) => {
+				if (telemetry.ok) {
+					actions.applyTelemetrySnapshot(telemetry.data);
+					actions.setHydration("loading", "telemetry loaded", { telemetry: "done" });
+					return true;
+				}
+				console.error(`[telemetry] initial snapshot failed: ${telemetry.error ?? "unknown error"}`);
+				actions.setHydration("loading", "telemetry unavailable", { telemetry: "error" });
+				return false;
+			})
+			.catch((e: any) => {
+				console.error(`[telemetry] initial snapshot failed: ${e?.message ?? String(e)}`);
+				actions.setHydration("loading", "telemetry unavailable", { telemetry: "error" });
+				return false;
+			});
+
+		const planLoad = loadPersistedPlanHistory();
+		const sessionTouch = bridge
+			.send({
+				op: "upsert_fact",
+				key: "last_session_at",
+				value: new Date().toISOString(),
+			})
+			.then(() => {
+				actions.setHydration("loading", "session marked", { session: "done" });
+				return true;
+			})
+			.catch((e: any) => {
+				console.error(`[session] failed to update last_session_at: ${e?.message ?? String(e)}`);
+				actions.setHydration("loading", "session mark failed", { session: "error" });
+				return false;
+			});
+
+		const [telemetryOk, plansOk] = await Promise.all([telemetryLoad, planLoad, sessionTouch])
+			.then(([telemetryResult, planResult]) => [telemetryResult, planResult] as const)
+			.catch((e: any) => {
+				console.error(`[hydrate] failed: ${e?.message ?? String(e)}`);
+				return [false, false] as const;
+			});
+
+		const elapsed = Date.now() - startedAt;
+		if (telemetryOk && plansOk) {
+			actions.setHydration("ready", `memory ready ${elapsed}ms`);
+			return;
+		}
+		actions.setHydration("error", `partial memory ${elapsed}ms`);
+	}
+
+	async function loadPersistedPlanHistory(): Promise<boolean> {
 		try {
 			const listed = await bridge.send<any>({ op: "list_plans", status: "" });
-			if (!listed.ok || !Array.isArray(listed.data)) return;
+			if (!listed.ok || !Array.isArray(listed.data)) {
+				console.error(`[plans] failed to list history: ${listed.error ?? "invalid response"}`);
+				actions.setHydration("loading", "DAG history unavailable", { plans: "error" });
+				return false;
+			}
 			const recent = [...listed.data]
 				.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))
 				.slice(0, 10);
@@ -478,10 +622,14 @@ export async function runTui() {
 					const detail = await bridge.send<any>({ op: "get_plan", id });
 					return detail.ok ? detail.data : plan;
 				}),
-			);
+				);
 			actions.setPlanHistoryFromCore(detailed);
+			actions.setHydration("loading", "DAG history loaded", { plans: "done" });
+			return true;
 		} catch (e: any) {
 			console.error(`[plans] failed to load history: ${e?.message ?? String(e)}`);
+			actions.setHydration("loading", "DAG history unavailable", { plans: "error" });
+			return false;
 		}
 	}
 
@@ -509,6 +657,7 @@ export async function runTui() {
 			const result = await originalDispatch(name, input, approve);
 			const duration = Date.now() - (toolStartTimes.get(name) ?? Date.now());
 			const ok = !(result && typeof result === "object" && "error" in result);
+			idle?.noteToolCall(name, input, ok);
 			actions.updateTool(name, ok ? "success" : "error", duration);
 			actions.finishToolCall(logId, ok, duration, summarizeToolResult(name, result));
 			if (name === "plan_and_run") {
@@ -524,19 +673,23 @@ export async function runTui() {
 	};
 
 	// ── 6. Idle engine ──────────────────────────────────────────────────────
-	// Cost guard: proactive idle turns are opt-in in the TUI. Each idle nudge can
-	// spend a fast-model generation plus a normal Ashley turn.
-	if (process.env.ASHLEY_IDLE === "true") {
+	// The TUI is Ashley's visualizer, but presence should still be alive by
+	// default. Set ASHLEY_IDLE=false to make the session purely reactive.
+	if (idleEnabled) {
 		idle = new IdleEngine(bridge, async (initiative) => {
-			// runTurn already drops if a turn is in flight; loop.isBusy is the
-			// agent-side check (covers the gap between turns where state.isGenerating
-			// briefly flips back to false but the loop is still tearing down).
+			// Do not send idle initiatives through the full chat loop again.
+			// IdleEngine already generated the initiative; routing it back into
+			// loop.turn double-spends tokens and can fail on long prompts.
 			if (loop.isBusy) return;
-			await runTurn(
-				`[SYSTEM: idle_initiative] You decided on your own to reach out. ` +
-					`Deliver this naturally to the user as if you just thought of it: "${initiative}"`,
-				{ synthetic: true, initiator: "idle" },
-			);
+			actions.appendAssistantMessage(initiative);
+			void speakReply(initiative);
+			await bridge.send({
+				op: "append_turn",
+				session_id: sessionId,
+				user_msg: "",
+				ashley_msg: initiative,
+				tools_used: [],
+			});
 		});
 		idle.start();
 	}
@@ -571,6 +724,7 @@ export async function runTui() {
 				if (event.type === "stt_final") {
 					actions.clearLiveTranscript();
 					actions.appendUserMessage(event.text);
+					idle?.noteUserActivity(event.text);
 				}
 				if (event.type === "assistant_final") {
 					actions.appendAssistantMessage(event.text);

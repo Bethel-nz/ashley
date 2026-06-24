@@ -1,22 +1,10 @@
-// ashley-core/src/eu/affect.rs
-// Affective state extraction via the Circumplex Model.
-//
-// Valence and Arousal are extracted from conversation text using the
-// Anchor Sentence methodology. When BGE embeddings are available,
-// cosine similarity to pre-computed anchor vectors provides precise
-// coordinates. As a deterministic fallback, we use weighted lexical
-// indicators that correlate with the circumplex dimensions.
-
 use super::ConversationTurn;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-/// Affective coordinates in the Circumplex Model.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq)]
 pub struct AffectiveState {
-    /// Hedonic tone: -1.0 (displeasure) → +1.0 (pleasure)
     pub valence: f32,
-    /// Activation level: -1.0 (sleepy) → +1.0 (excited)
     pub arousal: f32,
 }
 
@@ -30,21 +18,21 @@ impl Default for AffectiveState {
 }
 
 impl AffectiveState {
-    /// Extract affective state from the most recent conversation turns.
-    /// Uses an exponentially decayed moving average over the window.
     pub fn from_turns(turns: &[ConversationTurn]) -> Self {
         if turns.is_empty() {
             return Self::default();
         }
 
+        let n = turns.len();
         let mut weighted_valence = 0.0;
         let mut weighted_arousal = 0.0;
         let mut total_weight = 0.0;
 
         for (i, turn) in turns.iter().enumerate() {
-            // Exponential decay: recent turns matter more, and stale turns
-            // lose influence even if the window is short after a long break.
-            let index_weight = 2.0_f32.powf(i as f32);
+            // Geometric decay from most recent turn: 0.85^(n-1-i)
+            // Most recent turn (i=n-1) gets weight 1.0
+            // Oldest turn (i=0) gets weight 0.85^(n-1)
+            let index_weight = 0.85_f32.powf((n - 1 - i) as f32);
             let age_weight = timestamp_weight(&turn.timestamp);
             let weight = index_weight * age_weight;
             let text = format!("{} {}", turn.user_msg, turn.ashley_msg);
@@ -60,11 +48,6 @@ impl AffectiveState {
         }
     }
 
-    /// Extract affective state from a single text fragment.
-    ///
-    /// This is a lightweight lexical implementation that works without BGE.
-    /// When BGE embeddings are available, replace this with anchor-sentence
-    /// cosine similarity for higher fidelity.
     pub fn from_text(text: &str) -> Self {
         let lower = text.to_lowercase();
         let words: Vec<&str> = lower.split_whitespace().collect();
@@ -73,7 +56,13 @@ impl AffectiveState {
             return Self::default();
         }
 
-        // Valence indicators
+        // Normalize tokens: strip non-alphanumeric edge chars (keep internal apostrophes)
+        let tokens: Vec<&str> = words
+            .iter()
+            .map(|w| trim_non_alphanumeric(w))
+            .filter(|w| !w.is_empty())
+            .collect();
+
         let positive_words = &[
             "good",
             "great",
@@ -117,15 +106,17 @@ impl AffectiveState {
             "sad",
             "disappointed",
             "upset",
-            "stop",
-            "no",
             "never",
             "can't",
             "wont",
             "doesn't work",
         ];
+        // NOTE: "no" and "stop" were removed from the negative-valence list
+        // because they are arousal/command signals rather than hedonic tone indicators.
+        // They overlap with the proactivity-contra list in drift.rs and the
+        // dampened-learning-rate path. See Phase 7 which removes keyword-based drift
+        // entirely in favor of CUSUM changepoint detection on belief evidence streams.
 
-        // Arousal indicators
         let high_arousal = &[
             "urgent",
             "asap",
@@ -139,7 +130,6 @@ impl AffectiveState {
             "excited",
             "shocked",
             "surprised",
-            "!!!",
             "wtf",
             "omg",
             "hell",
@@ -173,22 +163,27 @@ impl AffectiveState {
         let mut valence_score = 0i32;
         let mut arousal_score = 0i32;
 
-        for word in &words {
-            if positive_words.contains(word) {
+        for token in &tokens {
+            if positive_words.contains(token) {
                 valence_score += 1;
             }
-            if negative_words.contains(word) {
+            if negative_words.contains(token) {
                 valence_score -= 1;
             }
-            if high_arousal.contains(word) {
+            if high_arousal.contains(token) {
                 arousal_score += 1;
             }
-            if low_arousal.contains(word) {
+            if low_arousal.contains(token) {
                 arousal_score -= 1;
             }
         }
 
-        // Punctuation-based arousal boost
+        // Multi-word phrase checks (checked separately from token loop)
+        // These phrases contain spaces and can't match a single token
+        if lower.contains("doesn't work") || lower.contains("does not work") {
+            valence_score -= 1;
+        }
+
         let exclamation_count = text.matches('!').count() as i32;
         let question_count = text.matches('?').count() as i32;
         let caps_ratio = text.chars().filter(|c| c.is_uppercase()).count() as f32
@@ -204,7 +199,6 @@ impl AffectiveState {
             arousal_score += 2;
         }
 
-        // Normalize to [-1, 1]
         let word_count = words.len() as f32;
         let v = (valence_score as f32 / word_count.max(3.0)).clamp(-1.0, 1.0);
         let a = (arousal_score as f32 / word_count.max(3.0)).clamp(-1.0, 1.0);
@@ -216,6 +210,21 @@ impl AffectiveState {
     }
 }
 
+fn trim_non_alphanumeric(word: &str) -> &str {
+    let start = word
+        .find(|c: char| c.is_alphanumeric())
+        .unwrap_or(word.len());
+    let end = word
+        .rfind(|c: char| c.is_alphanumeric() || c == '\'')
+        .map(|i| i + 1)
+        .unwrap_or(start);
+    if start >= end {
+        ""
+    } else {
+        &word[start..end]
+    }
+}
+
 fn timestamp_weight(timestamp: &str) -> f32 {
     let Ok(turn_time) = DateTime::parse_from_rfc3339(timestamp) else {
         return 1.0;
@@ -224,7 +233,6 @@ fn timestamp_weight(timestamp: &str) -> f32 {
         .num_minutes()
         .max(0) as f32
         / 60.0;
-    // Half-life of 24h: yesterday still matters, last week barely does.
     0.5_f32.powf(age_hours / 24.0).clamp(0.05, 1.0)
 }
 
@@ -242,21 +250,13 @@ mod tests {
     #[test]
     fn test_positive_valence() {
         let s = AffectiveState::from_text("This is great and amazing!");
-        assert!(
-            s.valence >= 0.15,
-            "expected positive valence, got {}",
-            s.valence
-        );
+        assert!(s.valence >= 0.15, "expected positive valence, got {}", s.valence);
     }
 
     #[test]
     fn test_negative_valence() {
         let s = AffectiveState::from_text("This is terrible and awful");
-        assert!(
-            s.valence < -0.1,
-            "expected negative valence, got {}",
-            s.valence
-        );
+        assert!(s.valence < -0.1, "expected negative valence, got {}", s.valence);
     }
 
     #[test]
@@ -295,7 +295,68 @@ mod tests {
             },
         ];
         let s = AffectiveState::from_turns(&turns);
-        // Second turn is weighted more heavily
         assert!(s.valence > 0.0, "recent positive should dominate");
+    }
+
+    #[test]
+    fn test_token_normalization_great_exclamation() {
+        let s = AffectiveState::from_text("This is great!");
+        assert!(s.valence > 0.0, "great! should normalize to great and give positive valence");
+    }
+
+    #[test]
+    fn test_token_normalization_uppercase_great() {
+        let s = AffectiveState::from_text("This is GREAT.");
+        assert!(s.valence > 0.0, "GREAT. should normalize to great and give positive valence");
+    }
+
+    #[test]
+    fn test_multi_word_lexicon_entry() {
+        let s = AffectiveState::from_text("this doesn't work");
+        assert!(s.valence < 0.0, "doesn't work should produce negative valence");
+    }
+
+    #[test]
+    fn test_show_not_question_signal() {
+        // Phase 3 fix: "show me the file" should NOT be detected as a question
+        // This tests that cognitive.rs's engagement scoring works correctly,
+        // not affect.rs. But we verify that affect.rs doesn't mis-flag it.
+        let s = AffectiveState::from_text("show me the file");
+        // Should be near-neutral valence
+        assert!(s.valence.abs() < 0.5, "show should not trigger strong valence");
+    }
+
+    #[test]
+    fn test_geometric_decay_old_turn_still_matters() {
+        // With geometric decay 0.85^(n-1-i), even the oldest turn in a 10-turn
+        // window should have non-negligible weight: 0.85^9 ≈ 0.23 (23% of most recent)
+        let mut turns = Vec::new();
+        for i in 0..10 {
+            turns.push(ConversationTurn {
+                user_msg: if i == 0 { "terrible" } else { "fine" }.to_string(),
+                ashley_msg: "ok".to_string(),
+                timestamp: String::new(),
+                latency_ms: 100,
+            });
+        }
+        let s = AffectiveState::from_turns(&turns);
+        // The first turn (terrible) should still have influence (~23%)
+        assert!(s.valence < 0.2, "old negative turn should still matter, got {}", s.valence);
+    }
+
+    #[test]
+    fn test_no_stop_in_negative_valence() {
+        // "stop" was an arousal/command signal, not hedonic tone
+        let s = AffectiveState::from_text("stop");
+        // Should not be strongly negative just because of "stop"
+        // It may have slight negative from other signals, but not -0.3+
+        assert!(s.valence > -0.3, "stop should not be strongly negative for valence, got {}", s.valence);
+    }
+
+    #[test]
+    fn test_no_in_negative_valence() {
+        // "no" was an arousal/command signal, not hedonic tone
+        let s = AffectiveState::from_text("no");
+        assert!(s.valence > -0.3, "no should not be strongly negative for valence, got {}", s.valence);
     }
 }

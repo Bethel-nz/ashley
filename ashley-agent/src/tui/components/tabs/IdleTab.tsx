@@ -4,17 +4,23 @@ import { useTui } from "../../context";
 import { fmtPct, padR } from "../../utils";
 import { EmptyState, SectionTitle, UI } from "../ui";
 
-export function IdleTab() {
+export function IdleTab(props: { vertical?: boolean }) {
 	const { state } = useTui();
 	const dims = useTerminalDimensions();
 	const i = state.idle;
-	const compact = () => dims().width < 104;
+	const compact = () => props.vertical || dims().width < 104;
 
 	return (
-		<box flexDirection={compact() ? "column" : "row"} gap={compact() ? 1 : 4}>
+		<box flexDirection={compact() ? "column" : "row"} gap={1}>
 			{/* Left Column: Idle Engine */}
 			<box flexDirection="column" flexGrow={compact() ? 0 : 1}>
 				<SectionTitle title="idle engine" />
+				<box flexDirection="row" gap={1}>
+					<text fg={UI.muted}>{padR("status", 16)}</text>
+					<text fg={i.enabled ? UI.good : UI.muted}>
+						<strong>{i.enabled ? "armed" : "off"}</strong>
+					</text>
+				</box>
 				<box flexDirection="row" gap={1}>
 					<text fg={UI.muted}>{padR("next fire", 16)}</text>
 					<text fg={UI.text}><strong>{i.nextFire}</strong></text>
@@ -25,7 +31,7 @@ export function IdleTab() {
 				</box>
 				<box flexDirection="row" gap={1}>
 					<text fg={UI.muted}>{padR("consec ignored", 16)}</text>
-					<text fg={UI.text}><strong>{`${i.consecutiveIgnored} / 3`}</strong></text>
+					<text fg={UI.text}><strong>{`${i.consecutiveIgnored} / ${i.maxUnresponded}`}</strong></text>
 				</box>
 				<box flexDirection="row" gap={1}>
 					<text fg={UI.muted}>{padR("shadow mode", 16)}</text>
@@ -88,7 +94,7 @@ export function IdleTab() {
 				
 				<box flexDirection="column" marginTop={1}>
 					<SectionTitle title="bandit rewards" />
-					<box flexDirection="row" gap={1}>
+					<box flexDirection={props.vertical ? "column" : "row"} gap={props.vertical ? 0 : 1}>
 						<text fg={UI.muted}>{"accepted"}</text><text fg={UI.good}>{"+1.0"}</text>
 						<text fg={UI.muted}>{"neutral"}</text><text fg={UI.text}>{"+0.1"}</text>
 						<text fg={UI.muted}>{"ignored"}</text><text fg={UI.warn}>{"-0.5"}</text>

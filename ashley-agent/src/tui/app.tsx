@@ -4,6 +4,9 @@ import { ChatPanel } from "./components/ChatPanel";
 import { InputPanel } from "./components/InputPanel";
 import { Inspector, TABS } from "./components/Inspector";
 import { ApprovalDialog } from "./components/ApprovalDialog";
+import { HelpDialog } from "./components/HelpDialog";
+import { RendererLiveBadge } from "./components/RendererLiveBadge";
+import { StartupHydration } from "./components/StartupHydration";
 import { KeyHint, StatPill, StatusLight, UI } from "./components/ui";
 import { useTui } from "./context";
 import { fmtPct, truncate } from "./utils";
@@ -13,6 +16,13 @@ export function App() {
 	const dims = useTerminalDimensions();
 	const compact = createMemo(() => dims().width < 96);
 	const narrow = createMemo(() => dims().width < 72);
+	const wideLayout = createMemo(() => dims().width >= 112);
+	const inspectorWidth = createMemo(() => {
+		const width = dims().width;
+		const minChatWidth = 68;
+		const availableForInspector = Math.max(40, width - minChatWidth - 1);
+		return Math.max(40, Math.min(78, availableForInspector, Math.floor(width * 0.36)));
+	});
 
 	const model = () => {
 		const raw = state.model || "openai/gpt-oss-120b";
@@ -26,8 +36,38 @@ export function App() {
 		const done = steps.filter((step) => ["done", "skipped"].includes(step.status)).length;
 		return `plan: ${done}/${steps.length}`;
 	};
+	const hydrationStatus = () => {
+		if (state.hydration.status === "ready") return "";
+		if (state.hydration.status === "error") return `db ${state.hydration.note}`;
+		return `db ${state.hydration.status}`;
+	};
+	const cyclePanel = (delta: number) => {
+		const index = TABS.findIndex((tab) => tab.id === state.inspectorTab);
+		const next = TABS[(Math.max(0, index) + delta + TABS.length) % TABS.length];
+		if (next) actions.setInspectorTab(next.id as typeof state.inspectorTab);
+	};
 
 	useKeyboard((key) => {
+		if (key.ctrl && key.name.toLowerCase() === "h") {
+			key.preventDefault();
+			actions.toggleHelp();
+			return;
+		}
+
+		if (!key.ctrl && !state.pendingApproval && state.input.length === 0) {
+			if (state.helpVisible) return;
+			if (key.name === "right") {
+				key.preventDefault();
+				cyclePanel(1);
+				return;
+			}
+			if (key.name === "left") {
+				key.preventDefault();
+				cyclePanel(-1);
+				return;
+			}
+		}
+
 		if (key.ctrl) {
 			const char = key.name.toLowerCase();
 			
@@ -86,6 +126,9 @@ export function App() {
 						<text fg={UI.faint}>{"|"}</text>
 						<text fg={UI.muted}>{model()}</text>
 					</Show>
+					<Show when={!compact()}>
+						<RendererLiveBadge />
+					</Show>
 				</box>
 				<box flexGrow={1} />
 				<box flexDirection="row" gap={1}>
@@ -98,25 +141,97 @@ export function App() {
 				</box>
 			</box>
 
-			{/* REPL — 7/10 of remaining rows when inspector visible, all of it otherwise.
-			    minHeight=0 is critical: without it, the column tries to grow to fit
-			    all chat history and steals rows from the inspector + keybar. */}
-			<box
-				flexDirection="column"
-				width="100%"
-				flexBasis={0}
-				flexGrow={state.inspectorVisible ? 7 : 1}
-				minHeight={0}
-			>
-				<ChatPanel />
-				<InputPanel />
-			</box>
+			<StartupHydration />
 
-			{/* Inspector — 3/10 of remaining rows. minHeight=0 lets the inner
-			    scrollbox actually scroll instead of inflating its parent. */}
-			<Show when={state.inspectorVisible}>
-				<box flexDirection="column" flexBasis={0} flexGrow={3} minHeight={0}>
-					<Inspector />
+			<Show
+				when={wideLayout()}
+				fallback={
+					<box
+						flexDirection="column"
+						width="100%"
+						flexBasis={0}
+						flexGrow={1}
+						minHeight={0}
+					>
+						<Show
+							when={state.inspectorVisible}
+							fallback={
+								<box flexDirection="column" width="100%" flexBasis={0} flexGrow={1} minHeight={0}>
+									<ChatPanel />
+									<InputPanel />
+								</box>
+							}
+						>
+							<box
+								flexDirection="column"
+								width="100%"
+								flexBasis={0}
+								flexGrow={1}
+								minHeight={0}
+							>
+								<box flexDirection="column" width="100%" flexBasis={0} flexGrow={6} minHeight={0}>
+									<ChatPanel />
+									<InputPanel />
+								</box>
+								<box
+									flexDirection="column"
+									width="100%"
+									flexBasis={0}
+									flexGrow={4}
+									minHeight={0}
+									border
+									borderColor={UI.borderSoft}
+								>
+									<Inspector />
+								</box>
+							</box>
+						</Show>
+					</box>
+				}
+			>
+				<box
+					flexDirection="row"
+					width="100%"
+					flexBasis={0}
+					flexGrow={1}
+					minHeight={0}
+				>
+					<box flexDirection="column" flexBasis={0} flexGrow={1} minWidth={0} minHeight={0}>
+						<ChatPanel />
+						<InputPanel />
+					</box>
+					<Show when={state.inspectorVisible}>
+						<box width={1} flexShrink={0} backgroundColor={UI.borderSoft} />
+						<box
+							flexDirection="column"
+							width={inspectorWidth()}
+							flexShrink={0}
+							minHeight={0}
+							border
+							borderColor={UI.borderSoft}
+							backgroundColor={UI.bg}
+						>
+							<box
+								flexDirection="row"
+								height={2}
+								alignItems="center"
+								paddingX={1}
+								backgroundColor={UI.panel}
+							>
+								<text fg={UI.text}>
+									<strong>{"inspector"}</strong>
+								</text>
+								<text fg={UI.faint}>{` ${state.inspectorTab}`}</text>
+								<box flexGrow={1} />
+								<box paddingX={1} onMouseDown={() => actions.setInspectorVisible(false)}>
+									<text fg={UI.muted}>
+										<strong>{"^b close"}</strong>
+									</text>
+								</box>
+							</box>
+							<Inspector layout="drawer" />
+						</box>
+					</Show>
 				</box>
 			</Show>
 
@@ -129,6 +244,7 @@ export function App() {
 				alignItems="center"
 			>
 				<box flexDirection="row" gap={narrow() ? 1 : 2}>
+					<KeyHint combo="^h" label="help" />
 					<KeyHint combo="^b" label={state.inspectorVisible ? "hide" : "show"} />
 					<Show
 						when={!compact()}
@@ -141,9 +257,21 @@ export function App() {
 					<Show when={!narrow()}>
 						<KeyHint combo="^g" label="greet" />
 					</Show>
+					<Show when={!narrow() && state.inspectorVisible && state.inspectorTab === "plan"}>
+						<KeyHint combo="↑↓" label="step" />
+						<KeyHint combo="[]" label="run" />
+					</Show>
+					<Show when={!narrow() && state.inspectorVisible}>
+						<KeyHint combo="←→" label="panel" />
+					</Show>
 				</box>
 				<box flexGrow={1} />
 				<box flexDirection="row" gap={narrow() ? 1 : 2}>
+					<Show when={hydrationStatus()}>
+						<text fg={state.hydration.status === "error" ? UI.warn : UI.muted}>
+							{truncate(hydrationStatus(), narrow() ? 14 : 24)}
+						</text>
+					</Show>
 					<Show when={!narrow()}>
 						<text fg={UI.muted}>{`idle ${state.idle.nextFire}`}</text>
 					</Show>
@@ -153,6 +281,7 @@ export function App() {
 			</box>
 
 			<ApprovalDialog />
+			<HelpDialog />
 		</box>
 	);
 }

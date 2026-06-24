@@ -634,9 +634,9 @@ async function stubLLM(sys: string, msgs: any[], _tools: any[]): Promise<any> {
 
 describe("ReflectiveModule", () => {
   it("returns ok:true when draft is consistent", async () => {
-    const bridge = makeBridge([{ key: "user_name", value: "Bethel" }]);
+    const bridge = makeBridge([{ key: "user_name", value: "User" }]);
     const module = new ReflectiveModule(bridge, stubLLM as any);
-    const result = await module.check("Hello Bethel, here is your summary.");
+    const result = await module.check("Hello User, here is your summary.");
     expect(result.ok).toBe(true);
     expect(result.issues).toHaveLength(0);
   });

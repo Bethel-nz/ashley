@@ -152,7 +152,7 @@ pub async fn snapshot(state: &AppState) -> Result<serde_json::Value> {
     let mut calc = ExpectedUtilityCalculator::new(EuConfig::default());
     calc.load_from_facts(weights_json.as_ref(), bandit_json.as_ref());
 
-    let result = calc.calculate("core_status", 1.0, &turns, &active_goals, None)?;
+    let result = calc.calculate("core_status", 1.0, &turns, &active_goals, None, None, None)?;
     let engine = EmotionEngine::global();
     let analysis = engine.analyze_calibrated(&combined_text);
     let mut prototypes = analysis

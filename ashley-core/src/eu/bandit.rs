@@ -53,7 +53,6 @@ pub struct PreferencePair {
 /// Variational PbRL reward head with online EWC.
 #[derive(Clone, Debug)]
 pub struct BanditLearner {
-    // ===== Network weights =====
     pub w1: Vec<f32>,
     pub b1: Vec<f32>,
     pub w2: Vec<f32>,
@@ -61,7 +60,6 @@ pub struct BanditLearner {
     pub w3: Vec<f32>,
     pub b3: Vec<f32>,
 
-    // ===== EWC prior (slow-moving EMA) =====
     pub prior_w1: Vec<f32>,
     pub prior_b1: Vec<f32>,
     pub prior_w2: Vec<f32>,
@@ -69,7 +67,6 @@ pub struct BanditLearner {
     pub prior_w3: Vec<f32>,
     pub prior_b3: Vec<f32>,
 
-    // ===== EWC Fisher diagonal =====
     pub fisher_w1: Vec<f32>,
     pub fisher_b1: Vec<f32>,
     pub fisher_w2: Vec<f32>,
@@ -77,10 +74,8 @@ pub struct BanditLearner {
     pub fisher_w3: Vec<f32>,
     pub fisher_b3: Vec<f32>,
 
-    // ===== Event history for preference pair generation =====
     pub event_history: Vec<FeedbackEvent>,
 
-    // ===== Hyperparameters =====
     pub learning_rate: f32,
     pub ewc_lambda: f32,
     pub ewc_momentum: f32,
@@ -102,7 +97,6 @@ impl Default for BanditLearner {
         }
         let b3 = vec![0.0f32, -2.0f32];
 
-        // Prior starts identical to current weights
         let prior_w1 = w1.clone();
         let prior_b1 = b1.clone();
         let prior_w2 = w2.clone();
@@ -110,7 +104,6 @@ impl Default for BanditLearner {
         let prior_w3 = w3.clone();
         let prior_b3 = b3.clone();
 
-        // Fisher starts at zero
         let fisher_w1 = vec![0.0f32; w1.len()];
         let fisher_b1 = vec![0.0f32; b1.len()];
         let fisher_w2 = vec![0.0f32; w2.len()];
@@ -148,10 +141,6 @@ impl Default for BanditLearner {
 }
 
 impl BanditLearner {
-    // ------------------------------------------------------------------
-    // Public API
-    // ------------------------------------------------------------------
-
     pub fn adaptive_learning_rate(&self) -> f32 {
         self.learning_rate / (1.0 + self.update_count as f32 / 100.0)
     }
@@ -205,10 +194,6 @@ impl BanditLearner {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Preference pair generation
-    // ------------------------------------------------------------------
-
     fn try_form_preference_pair(&self, new_event: &FeedbackEvent) -> Option<PreferencePair> {
         let is_positive = matches!(new_event.response, UserFeedback::Accepted);
         let target_response = if is_positive {
@@ -243,16 +228,10 @@ impl BanditLearner {
         self.event_history.push(event);
     }
 
-    // ------------------------------------------------------------------
-    // Bradley-Terry training
-    // ------------------------------------------------------------------
-
     fn train_on_pair(&mut self, pair: &PreferencePair, learning_rate: f32) {
-        // Forward pass for preferred event
         let (h1_a, h2_a, out_a) = self.forward_activations(&pair.preferred_features);
         let mean_a = out_a[0];
 
-        // Forward pass for dispreferred event
         let (h1_b, h2_b, out_b) = self.forward_activations(&pair.dispreferred_features);
         let mean_b = out_b[0];
 
@@ -266,7 +245,6 @@ impl BanditLearner {
         let dmean_a = 1.0 - p;
         let dmean_b = p - 1.0;
 
-        // Backprop for preferred event
         self.backward(
             &pair.preferred_features,
             &[dmean_a, 0.0],
@@ -274,7 +252,6 @@ impl BanditLearner {
             &h2_a,
             learning_rate,
         );
-        // Backprop for dispreferred event
         self.backward(
             &pair.dispreferred_features,
             &[dmean_b, 0.0],
@@ -283,13 +260,8 @@ impl BanditLearner {
             learning_rate,
         );
 
-        // Update slow-moving prior
         self.update_prior();
     }
-
-    // ------------------------------------------------------------------
-    // Forward / backward passes
-    // ------------------------------------------------------------------
 
     fn forward(&self, x: &[f32]) -> (f32, f32) {
         let (_h1, _h2, out) = self.forward_activations(x);
@@ -299,7 +271,6 @@ impl BanditLearner {
     fn forward_activations(&self, x: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         let x = pad_features(x);
 
-        // Hidden layer 1
         let mut h1 = vec![0.0f32; HIDDEN1_DIM];
         for j in 0..HIDDEN1_DIM {
             let mut z = self.b1[j];
@@ -309,7 +280,6 @@ impl BanditLearner {
             h1[j] = relu(z);
         }
 
-        // Hidden layer 2
         let mut h2 = vec![0.0f32; HIDDEN2_DIM];
         for j in 0..HIDDEN2_DIM {
             let mut z = self.b2[j];
@@ -319,7 +289,6 @@ impl BanditLearner {
             h2[j] = relu(z);
         }
 
-        // Output layer (linear)
         let mut out = vec![0.0f32; OUTPUT_DIM];
         for k in 0..OUTPUT_DIM {
             out[k] = self.b3[k];
@@ -336,7 +305,6 @@ impl BanditLearner {
     fn backward(&mut self, x: &[f32], d_out: &[f32], h1: &[f32], h2: &[f32], lr: f32) {
         let x = pad_features(x);
 
-        // --- Output layer ---
         let mut dh2 = vec![0.0f32; HIDDEN2_DIM];
         for i in 0..HIDDEN2_DIM {
             for k in 0..OUTPUT_DIM {
@@ -354,7 +322,6 @@ impl BanditLearner {
             self.b3[k] += lr * (task_grad + ewc_grad);
         }
 
-        // --- Hidden layer 2 ---
         let mut dh1 = vec![0.0f32; HIDDEN1_DIM];
         for j in 0..HIDDEN2_DIM {
             if h2[j] > 0.0 {
@@ -374,7 +341,6 @@ impl BanditLearner {
             }
         }
 
-        // --- Hidden layer 1 ---
         for j in 0..HIDDEN1_DIM {
             if h1[j] > 0.0 {
                 let dz1 = dh1[j];
@@ -392,10 +358,6 @@ impl BanditLearner {
             }
         }
     }
-
-    // ------------------------------------------------------------------
-    // Classification & reward mapping (static helpers)
-    // ------------------------------------------------------------------
 
     pub fn classify_response(user_msg: &str, response_latency_ms: u64) -> UserFeedback {
         let lower = user_msg.to_lowercase().trim().to_string();
@@ -435,10 +397,6 @@ impl BanditLearner {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Persistence
-    // ------------------------------------------------------------------
-
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "version": 2,
@@ -469,7 +427,6 @@ impl BanditLearner {
     }
 
     pub fn from_json(value: &serde_json::Value) -> Option<Self> {
-        // Check version
         let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
         if version == 1 {
             // Old format — cannot migrate meaningfully to MLP. Return None to use defaults.
@@ -532,10 +489,6 @@ impl BanditLearner {
     }
 }
 
-// ------------------------------------------------------------------
-// Helper functions
-// ------------------------------------------------------------------
-
 fn euclidean_distance(a: &[f32], b: &[f32]) -> f32 {
     a.iter()
         .zip(b.iter())
@@ -578,10 +531,6 @@ fn relu(x: f32) -> f32 {
 fn sigmoid(z: f32) -> f32 {
     1.0 / (1.0 + (-z).exp())
 }
-
-// ------------------------------------------------------------------
-// Tests
-// ------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

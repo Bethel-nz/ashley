@@ -1,4 +1,4 @@
-import { Switch, Match, For } from "solid-js";
+import { Switch, Match, For, Show } from "solid-js";
 import { useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../context";
 import { UI } from "./ui";
@@ -18,10 +18,11 @@ export const TABS = [
 	{ id: "prompt", label: "prompt", key: "r", width: 16 },
 ] as const;
 
-export function Inspector() {
+export function Inspector(props: { layout?: "full" | "drawer" }) {
 	const { state, actions } = useTui();
 	const dims = useTerminalDimensions();
-	const compact = () => dims().width < 86;
+	const drawer = () => props.layout === "drawer";
+	const compact = () => drawer() || dims().width < 86;
 	const tabWidth = () => (compact() ? 7 : undefined);
 
 	return (
@@ -37,28 +38,33 @@ export function Inspector() {
 				<For each={TABS}>
 					{(t) => (
 						<box
-							width={tabWidth() ?? t.width}
+							width={drawer() ? undefined : tabWidth() ?? t.width}
+							flexBasis={drawer() ? 0 : undefined}
+							flexGrow={drawer() ? 1 : 0}
 							paddingX={1}
-							backgroundColor={state.inspectorTab === t.id ? UI.panelRaised : UI.bg}
+							justifyContent="center"
+							backgroundColor={state.inspectorTab === t.id ? UI.panelRaised : drawer() ? UI.panel : UI.bg}
 							onMouseDown={() => actions.setInspectorTab(t.id)}
 							borderColor={UI.borderSoft}
 						>
 							<text fg={state.inspectorTab === t.id ? UI.text : UI.muted}>
 								<strong>
-									{compact() ? (state.inspectorTab === t.id ? t.label.slice(0, 5) : `^${t.key}`) : `${state.inspectorTab !== t.id ? `^${t.key} ` : ""}${t.label}`}
+									{compact() ? (state.inspectorTab === t.id ? t.label.slice(0, drawer() ? 4 : 5) : `^${t.key}`) : `${state.inspectorTab !== t.id ? `^${t.key} ` : ""}${t.label}`}
 								</strong>
 							</text>
 						</box>
 					)}
 				</For>
-				<box flexGrow={1} />
-				{compact() ? null : (
-					<box paddingX={2}>
-						<text fg={UI.muted}>
-							<em>{`inspect ${state.inspectorTab}`}</em>
-						</text>
-					</box>
-				)}
+				<Show when={!drawer()}>
+					<box flexGrow={1} />
+					{compact() ? null : (
+						<box paddingX={2}>
+							<text fg={UI.muted}>
+								<em>{`inspect ${state.inspectorTab}`}</em>
+							</text>
+						</box>
+					)}
+				</Show>
 			</box>
 
 			{/* Tab body */}
@@ -72,22 +78,22 @@ export function Inspector() {
 			>
 				<Switch>
 					<Match when={state.inspectorTab === "state"}>
-						<StateTab />
+						<StateTab vertical={drawer()} />
 					</Match>
 					<Match when={state.inspectorTab === "plan"}>
-						<PlanTab />
+						<PlanTab vertical={drawer()} />
 					</Match>
 					<Match when={state.inspectorTab === "memory"}>
-						<MemoryTab />
+						<MemoryTab vertical={drawer()} />
 					</Match>
 					<Match when={state.inspectorTab === "idle"}>
-						<IdleTab />
+						<IdleTab vertical={drawer()} />
 					</Match>
 					<Match when={state.inspectorTab === "prompt"}>
-						<PromptTab />
+						<PromptTab vertical={drawer()} />
 					</Match>
 					<Match when={state.inspectorTab === "tools"}>
-						<ToolsTab />
+						<ToolsTab vertical={drawer()} />
 					</Match>
 				</Switch>
 			</scrollbox>

@@ -131,6 +131,79 @@ function isIncludeReasoningUnsupported(err: any): boolean {
 	return text.includes("include_reasoning") && text.includes("not supported");
 }
 
+function numberEnv(name: string, fallback: number, min = 1): number {
+	const raw = process.env[name];
+	if (raw == null || raw.trim() === "") return fallback;
+	const parsed = Number(raw);
+	if (!Number.isFinite(parsed)) return fallback;
+	return Math.max(min, Math.round(parsed));
+}
+
+function requestTooLong(err: any): boolean {
+	const status = err?.status ?? err?.response?.status;
+	const text = String(
+		err?.message ?? err?.error?.message ?? err?.response?.data?.error?.message ?? "",
+	).toLowerCase();
+	return status === 400 && text.includes("reduce the length");
+}
+
+/**
+ * Groq returns this 400 when the model emits a tool_call delta on a request
+ * that didn't enable tools — typically a small model (e.g. llama-3.1-8b) that
+ * was primed by tool-name strings in the prompt. Recoverable: retry with a
+ * harder no-tools directive appended to the system prompt.
+ */
+function isUnexpectedToolCall(err: any): boolean {
+	const text = String(
+		err?.message ?? err?.error?.message ?? err?.response?.data?.error?.message ?? "",
+	).toLowerCase();
+	return (
+		text.includes("tool choice is none") ||
+		(text.includes("model called a tool") && text.includes("none"))
+	);
+}
+
+function requestShape(input: ProviderCall, maxTokens: number) {
+	const messageChars = input.messages.reduce(
+		(total, message) => total + String(message?.content ?? "").length,
+		0,
+	);
+	return {
+		maxTokens,
+		systemChars: input.systemPrompt.length,
+		messageChars,
+		messages: input.messages.length,
+		tools: input.tools.length,
+	};
+}
+
+/**
+ * Strip tool call traces from messages when no tools are being sent.
+ * Models that see their own prior tool_calls in context may attempt
+ * to emit more even when no tools are defined, causing the API to
+ * error with "Tool choice is none, but model called a tool".
+ */
+function sanitizeMessagesForNoTools(messages: any[]): any[] {
+	const sanitized: any[] = [];
+	for (const m of messages) {
+		if (m.role === "assistant" && m.tool_calls) {
+			const content = (m.content ?? "").trim();
+			// If the assistant message had ONLY tool_calls and no text,
+			// drop it entirely to avoid an empty assistant message.
+			if (content) {
+				sanitized.push({ role: "assistant", content });
+			}
+			continue;
+		}
+		if (m.role === "tool") {
+			sanitized.push({ role: "user", content: `[tool result] ${m.content ?? ""}` });
+			continue;
+		}
+		sanitized.push(m);
+	}
+	return sanitized;
+}
+
 export class OpenAICompatibleProvider implements LLMProvider {
 	readonly kind = "openai-compatible" as const;
 
@@ -143,15 +216,23 @@ export class OpenAICompatibleProvider implements LLMProvider {
 		const { default: OpenAI } = await import("openai");
 		const client = new OpenAI({ apiKey: this.apiKey, baseURL: this.baseURL });
 
-		const makeRequest = async (withTools: boolean, includeReasoning = shouldSendIncludeReasoning(input)) => {
+		const makeRequest = async (
+			withTools: boolean,
+			includeReasoning = shouldSendIncludeReasoning(input),
+			maxTokens = input.maxTokens ?? 1024,
+		) => {
+			const toolsBeingSent = withTools && input.tools.length > 0;
+			const effectiveMessages = toolsBeingSent
+				? input.messages
+				: sanitizeMessagesForNoTools(input.messages);
 			const params: any = {
 				model: input.model,
-				max_tokens: input.maxTokens ?? 4096,
+				max_tokens: maxTokens,
 				messages: [
 					{ role: "system", content: input.systemPrompt },
-					...input.messages,
+					...effectiveMessages,
 				],
-				...(withTools && input.tools.length > 0
+				...(toolsBeingSent
 					? {
 							tools: openAiTools(input.tools),
 							parallel_tool_calls: false,
@@ -231,12 +312,51 @@ export class OpenAICompatibleProvider implements LLMProvider {
 			};
 		};
 
+		const shape = requestShape(input, input.maxTokens ?? 1024);
+		if (process.env.ASHLEY_DEBUG) {
+			// Diagnostic, not an error — keep it off stderr so [ERR] stays meaningful.
+			console.log("[provider] request shape:", shape);
+		}
+
 		try {
 			return await withRetry(() => makeRequest(true));
 		} catch (err: any) {
+			if (isUnexpectedToolCall(err)) {
+				console.error(
+					"[provider] model emitted a tool_call without tools enabled — retrying with a hard no-tools directive",
+				);
+				const hardened: ProviderCall = {
+					...input,
+					systemPrompt:
+						input.systemPrompt +
+						"\n\nSTRICT: Do NOT emit any tool calls, function calls, or JSON tool-use syntax. Reply with plain prose only.",
+					messages: sanitizeMessagesForNoTools(input.messages),
+					tools: [],
+				};
+				const harderClient = new OpenAICompatibleProvider(this.apiKey, this.baseURL);
+				return await harderClient.call(hardened);
+			}
 			if (isIncludeReasoningUnsupported(err)) {
 				console.error("[provider] include_reasoning unsupported — retrying without reasoning param");
 				return await withRetry(() => makeRequest(true, false));
+			}
+			if (requestTooLong(err)) {
+				const originalMax = input.maxTokens ?? 1024;
+				const retryTokens = Math.max(128, Math.round(originalMax / 2));
+				console.error("[provider] request too long — retrying with smaller completion", {
+					...shape,
+					retryMaxTokens: retryTokens,
+				});
+				try {
+					return await withRetry(() => makeRequest(true, shouldSendIncludeReasoning(input), retryTokens));
+				} catch (retryErr: any) {
+					if (requestTooLong(retryErr) && retryTokens > 128) {
+						const finalTokens = Math.max(128, Math.round(retryTokens / 2));
+						console.error("[provider] still too long — final retry", { finalTokens });
+						return await withRetry(() => makeRequest(true, shouldSendIncludeReasoning(input), finalTokens));
+					}
+					throw retryErr;
+				}
 			}
 			if (
 				err?.code === "tool_use_failed" ||
@@ -275,7 +395,7 @@ export class AnthropicProvider implements LLMProvider {
 
 		const stream = await client.messages.stream({
 			model: input.model,
-			max_tokens: input.maxTokens ?? 4096,
+			max_tokens: input.maxTokens ?? 1024,
 			system: input.systemPrompt,
 			messages,
 			...(tools.length > 0 ? { tools } : {}),
@@ -368,7 +488,11 @@ export async function callProviderWithModel(
 	systemPrompt: string,
 	messages: any[],
 	tools: any[],
-	options: { suppressReasoning?: boolean; maxTokens?: number } = {},
+	options: {
+		suppressReasoning?: boolean;
+		maxTokens?: number;
+		onToken?: (token: string) => void;
+	} = {},
 ): Promise<LLMResponse> {
 	const provider = makeProvider();
 	const resolved = resolveProviderModel(provider.kind, model);
@@ -381,8 +505,9 @@ export async function callProviderWithModel(
 			systemPrompt,
 			messages,
 			tools,
-			maxTokens: options.maxTokens ?? 8192,
+			maxTokens: options.maxTokens ?? numberEnv("ASHLEY_BACKGROUND_MAX_TOKENS", 1024),
 			suppressReasoning: options.suppressReasoning,
+			onToken: options.onToken,
 		});
 		return resp;
 	} catch (err) {
@@ -432,7 +557,7 @@ export async function callProvider(
 			messages,
 			tools,
 			onToken,
-			maxTokens: 4096,
+			maxTokens: numberEnv("ASHLEY_MAX_TOKENS", 1024),
 		});
 		return resp;
 	} catch (err) {

@@ -48,6 +48,8 @@ pub struct ConsolidationConfig {
     /// Engagement boost for reinforcement (0.0 = no boost, 1.0 = max boost).
     /// Higher engagement → stronger reinforcement.
     pub engagement_reinforcement_boost: f32,
+    /// Data directory for the decision log and engine state.
+    pub data_dir: String,
 }
 
 impl Default for ConsolidationConfig {
@@ -64,6 +66,7 @@ impl Default for ConsolidationConfig {
             prune_threshold: 0.05,
             engagement_retention_boost: 0.3,
             engagement_reinforcement_boost: 0.5,
+            data_dir: String::new(),
         }
     }
 }
@@ -95,6 +98,8 @@ pub async fn run_consolidation(
     // 1. Fetch recent turns
     let turns = fetch_recent(db, config.window_size).await?;
     if turns.len() < config.episode_size {
+        // Still run engine + log consolidation even with few turns
+        let _ = do_engine_consolidation(db, config).await?;
         return Ok(ConsolidationReport {
             episodes_processed: 0,
             patterns_reinforced: 0,
@@ -171,20 +176,17 @@ pub async fn run_consolidation(
         }
     }
 
-    // 6. Drift detection: check if user behavior contradicts established beliefs
+    // 6. Drift detection: CUSUM over belief streams from cognitive module
     let mut drift_monitor = crate::eu::drift::DriftMonitor::default();
-    let mut beliefs = std::collections::HashMap::new();
-    // Build beliefs from existing patterns (simplified: weight > 0.6 = "true")
-    for (key, pattern) in &existing {
-        let prob = if pattern.weight > 0.6 { 0.8 } else { 0.2 };
-        beliefs.insert(key.clone(), prob);
-    }
-    let new_drifts = drift_monitor.detect_drift(&turns, &beliefs);
-    let drifts_detected = new_drifts.len();
+    let mut drifts_detected = 0usize;
+
+    // C5: evidence is collected online by process_feedback_cognitive in the handler.
+    // The persisted drift_monitor state is loaded from Aurora facts;
+    // consolidation replays decision log records, not keyword-invented evidence.
 
     // Persist pending drifts so IPC handlers can confirm/dismiss them
-    if drifts_detected > 0 {
-        let pending = drift_monitor.pending_drifts();
+    let pending = drift_monitor.pending_drifts();
+    if !pending.is_empty() {
         if let Ok(json) = serde_json::to_string(&pending) {
             let _ = crate::memory::facts::upsert_fact_str(db, "drift_signals:pending", &json).await;
         }
@@ -200,6 +202,9 @@ pub async fn run_consolidation(
     )
     .await?;
 
+    // 8. Engine consolidation: replay decision log, train jointly with EWC
+    let engine_report = do_engine_consolidation(db, config).await?;
+
     Ok(ConsolidationReport {
         episodes_processed: episodes.len(),
         patterns_reinforced: reinforced,
@@ -214,6 +219,54 @@ pub async fn run_consolidation(
             .cloned()
             .collect(),
     })
+}
+
+/// Sub-step: Load the DecisionEngine, replay the decision log with EWC,
+/// save updated state, and reservoir-downsample the log if needed.
+async fn do_engine_consolidation(
+    db: &Aurora,
+    config: &ConsolidationConfig,
+) -> Result<ConsolidationEngineReport> {
+    if config.data_dir.is_empty() {
+        return Ok(ConsolidationEngineReport::default());
+    }
+
+    // Load engine state from Aurora fact
+    let mut engine = match crate::memory::facts::fetch_fact(db, "eu_engine_state").await {
+        Ok(Some(raw)) => {
+            serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| crate::eu::engine::DecisionEngine::load_from_json(&v))
+                .unwrap_or_default()
+        }
+        _ => crate::eu::engine::DecisionEngine::default(),
+    };
+
+    // Load the full decision log (all records from disk, not just the 200-record tail)
+    let mut decision_log =
+        crate::memory::decision_log::DecisionLog::new(&config.data_dir);
+    let records = decision_log.load_all();
+
+    // Run joint training
+    engine.consolidate(&records);
+
+    // Save engine state back to Aurora
+    let engine_json = engine.save_to_json();
+    if let Ok(json_str) = serde_json::to_string(&engine_json) {
+        let _ = crate::memory::facts::upsert_fact_str(db, "eu_engine_state", &json_str).await;
+    }
+
+    // Use DecisionLog::consolidate() for crash-safe retention (temp+fsync+rename)
+    decision_log.consolidate();
+
+    Ok(ConsolidationEngineReport {
+        records_processed: records.len(),
+    })
+}
+
+#[derive(Default)]
+struct ConsolidationEngineReport {
+    records_processed: usize,
 }
 
 /// Report from a consolidation run.

@@ -166,4 +166,18 @@ PINCHTAB_TOKEN=            # PinchTab daemon token
 - **Groq** — inference for all LLM calls (main, judge, vision, research, idle)
 - **PinchTab** — local Chrome automation daemon
 
+---
+
+## Research Papers
+
+hi:
+
+- [Research Paper 1](https://docs.google.com/document/d/1NcXzqVIABnEQXz5baz9ic7Kr1CzdVDeKvrQtjvwm4l8/edit?usp=sharing)
+- [Research Paper 2](https://docs.google.com/document/d/11ZZqjLpo8rzFLmdg2l-KDu1ajFvlNh_XoblWMslsTEI/edit?tab=t.0)
+- [Research Paper 3](https://docs.google.com/document/d/1MQS9adQ-s-Nn_w_laqSMwUKD424fsBmzNl6sHOMAJzs/edit?tab=t.0)
+- [Research Paper 4](https://docs.google.com/document/d/1183WvexOkDT799LOTvM5hBmbFUFNUzM3QYNtbwhaH7k/edit?tab=t.0)
+- [Research Paper 5](https://docs.google.com/document/d/1Nq_kkH7uQMRHe0GfCh_WuADQruxynng1KhPXLAGvkJ8/edit?tab=t.0)
+- [Research Paper 6](https://docs.google.com/document/d/1NfORRVCm5KLOzc8vefUaSKlRsuQX1YzGhdwmP8dipLA/edit?tab=t.0)
+- [Research Paper 7](https://docs.google.com/document/d/1BcBRikT6YenCKxaH41_-6AEsHp-BDgIAYzgZrvzAJlc/edit?tab=t.0)
+
 [![Powered by Groq](https://console.groq.com/docs/badge)](https://groq.com)

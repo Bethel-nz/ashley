@@ -9,6 +9,16 @@ export async function loadSystemPrompt(): Promise<string> {
 // Keys that are internal housekeeping, not personal identity facts.
 const HOUSEKEEPING_KEYS = new Set(["last_session_at"]);
 
+const PROFILE_TOKEN_BUDGET = 500;     // ~2000 chars
+const PERSONALITY_TOKEN_BUDGET = 300; // ~1200 chars
+const SYSTEM_PROMPT_HARD_CAP = 3500;  // ~14000 chars
+
+function capBlock(text: string, tokenBudget: number): string {
+  const maxChars = tokenBudget * 4;
+  if (text.length <= maxChars) return text;
+  return text.slice(0, maxChars) + "\n... [truncated for context window]";
+}
+
 /**
  * Builds the core profile block injected at the top of every system prompt.
  * Unlike the memory block, this is not query-gated — all facts always appear,
@@ -21,7 +31,8 @@ export function buildCoreProfileBlock(
   const visible = facts.filter((f) => !HOUSEKEEPING_KEYS.has(f.key));
   if (visible.length === 0) return "";
   const lines = visible.map((f) => `- ${f.key}: ${JSON.stringify(f.value)}`);
-  return `## Who you are\n${lines.join("\n")}`;
+  const block = `## What you already know about the user\nThese facts are ALREADY stored in your database — do not call remember_fact for any key listed here. Use correct_fact if a value changed.\n${lines.join("\n")}`;
+  return capBlock(block, PROFILE_TOKEN_BUDGET);
 }
 
 interface RecallData {
@@ -93,7 +104,8 @@ export function buildPersonalityBlock(
   const lines = observations.map(
     (o) => `- ${o.trait}: ${o.observation} [${o.confidence}]`,
   );
-  return `## How you communicate\n${lines.join("\n")}`;
+  const block = `## How you communicate\n${lines.join("\n")}`;
+  return capBlock(block, PERSONALITY_TOKEN_BUDGET);
 }
 
 /**
@@ -101,6 +113,7 @@ export function buildPersonalityBlock(
  * Profile block (all identity facts, always present) is injected first,
  * followed by the personality block (communication calibration),
  * then the memory block (semantically-recalled episodes).
+ * Hard-caps total size to prevent context-window overflows.
  */
 export function buildSystemPrompt(
   base: string,
@@ -114,5 +127,15 @@ export function buildSystemPrompt(
   if (profileBlock.trim()) parts.push(profileBlock);
   if (personalityBlock.trim()) parts.push(personalityBlock);
   if (memoryBlock.trim()) parts.push(memoryBlock);
-  return parts.join("\n\n");
+  const full = parts.join("\n\n");
+  const maxChars = SYSTEM_PROMPT_HARD_CAP * 4;
+  if (full.length <= maxChars) return full;
+  // If still too long, drop memory first, then personality, keeping base+profile
+  const trimmedParts = [base, timeBlock];
+  if (profileBlock.trim()) trimmedParts.push(profileBlock);
+  if (personalityBlock.trim()) trimmedParts.push(personalityBlock);
+  const trimmed = trimmedParts.join("\n\n");
+  if (trimmed.length <= maxChars) return trimmed;
+  // Last resort: truncate everything
+  return trimmed.slice(0, maxChars) + "\n... [system prompt truncated]";
 }

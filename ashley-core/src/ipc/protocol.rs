@@ -296,17 +296,23 @@ pub enum Request {
     },
     /// Calculate Expected Utility for a proposed agent action.
     /// Used by the idle engine and action dispatcher to gate expensive operations.
+    /// v2: added action_class for Phase 1 safety ceiling enforcement.
+    /// v3: added action_target for decision log counterfactual matching.
     CalculateExpectedUtility {
         action_type: String,
         action_base_utility: f32,
+        action_class: Option<String>,
+        action_target: Option<String>,
     },
     /// Record user feedback after a proactive idle action.
     /// The bandit learner uses this to update perceptron weights over time.
+    /// v2: added record_id for decision log outcome recording.
     RecordFeedback {
         action_type: String,
         user_response: String,
         response_latency_ms: u64,
         interruption_cost: f32,
+        record_id: Option<String>,
     },
     /// Propose a new tool definition for Ashley to learn.
     /// Stores the spec in Aurora as a proposed tool (dry_run mode).
@@ -383,6 +389,79 @@ pub enum Request {
     /// Dismiss a flagged value drift as noise / temporary.
     DismissDrift {
         preference_key: String,
+    },
+
+    // ── Theory of Mind (ToM) IPC endpoints ──
+
+    /// Upsert an epistemic state proposition (belief tracking).
+    UpdateEpistemicState {
+        proposition_hash: String,
+        description: String,
+        agent_knows: bool,
+        user_knows: bool,
+        user_certainty: f32,
+    },
+
+    /// Get the epistemic delta for a given action description
+    /// (propositions where user_knows == false but agent_knows == true).
+    GetEpistemicDelta {
+        action_description: String,
+    },
+
+    /// Record a trajectory pair (abandoned vs. successful) for IRL learning.
+    RecordTrajectory {
+        action_type: String,
+        abandoned_steps: Vec<String>,
+        successful_steps: Vec<String>,
+        context_description: String,
+    },
+
+    /// Get the user's current utility weight vector.
+    GetUtilityWeights,
+
+    /// Set utility weights from stereotype or learned values.
+    SetUtilityWeights {
+        w_speed: f32,
+        w_thoroughness: f32,
+        w_risk_aversion: f32,
+        w_innovation: f32,
+        competence_estimate: f32,
+    },
+
+    /// Get second-order ToM state (user's model of Ashley).
+    GetSecondOrderState,
+
+    /// Update a capability belief in the second-order model.
+    UpdateSecondOrderCapability {
+        capability: String,
+        user_believes_capable: bool,
+        confidence: f32,
+    },
+
+    // ── active_intentions (BDI Intentions) IPC endpoints ──
+
+    /// Create a new active intention mapping a current task to its desire.
+    CreateIntention {
+        id: String,
+        description: String,
+        desire: String,
+        status: String,
+    },
+
+    /// List intentions, optionally filtered by status.
+    ListIntentions {
+        status: Option<String>,
+    },
+
+    /// Update an intention's status (active, completed, abandoned, paused).
+    UpdateIntentionStatus {
+        id: String,
+        status: String,
+    },
+
+    /// Delete an intention.
+    DeleteIntention {
+        id: String,
     },
 }
 

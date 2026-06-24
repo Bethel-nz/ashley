@@ -1,14 +1,31 @@
+import { Show, createSignal, onCleanup } from "solid-js";
 import { useTui } from "../context";
 import { UI } from "./ui";
+
+function ThinkingInputState(props: { label: string }) {
+	const frames = ["", ".", "..", "..."];
+	const [frame, setFrame] = createSignal(0);
+	const timer = setInterval(() => {
+		setFrame((value) => (value + 1) % frames.length);
+	}, 260);
+	onCleanup(() => clearInterval(timer));
+
+	return (
+		<box flexDirection="row" flexGrow={1} gap={1} alignItems="center">
+			<text fg={UI.good}>
+				<strong>{"ashley"}</strong>
+			</text>
+			<text fg={UI.muted}>
+				<em>{`${props.label}${frames[frame()]}`}</em>
+			</text>
+		</box>
+	);
+}
 
 export function InputPanel() {
 	const { state, actions, submitMessage } = useTui();
 	const disabled = () => state.isGenerating || !!state.pendingApproval;
-	const placeholder = () => {
-		if (state.pendingApproval) return "approval pending...";
-		if (state.isGenerating) return "Ashley is working...";
-		return "reply...";
-	};
+	const statusLabel = () => state.pendingApproval ? "approval pending" : "thinking";
 
 	async function submitValue(value: string) {
 		if (!value.trim() || state.isGenerating || state.pendingApproval) return;
@@ -28,25 +45,32 @@ export function InputPanel() {
 			paddingX={2}
 			gap={1}
 			alignItems="center"
-			backgroundColor={UI.panel}
+			backgroundColor={UI.panelRaised}
 		>
 			<text fg={disabled() ? UI.muted : UI.text}>
 				<strong>{"❯"}</strong>
 			</text>
-			<input
-				flexGrow={1}
-				value={state.input}
-				textColor={UI.text}
-				focusedTextColor={UI.text}
-				backgroundColor={UI.panel}
-				focusedBackgroundColor={UI.panel}
-				placeholderColor={UI.muted}
-				cursorColor={UI.text}
-				onInput={(value) => actions.setInput(value)}
-				onSubmit={handleSubmit as any}
-				placeholder={placeholder()}
-				focused={!disabled()}
-			/>
+			<Show
+				when={disabled()}
+				fallback={
+					<input
+						flexGrow={1}
+						value={state.input}
+						textColor={UI.text}
+						focusedTextColor={UI.text}
+						backgroundColor={UI.panelRaised}
+						focusedBackgroundColor={UI.panelRaised}
+						placeholderColor={UI.muted}
+						cursorColor={UI.text}
+						onInput={(value) => actions.setInput(value)}
+						onSubmit={handleSubmit as any}
+						placeholder="reply..."
+						focused
+					/>
+				}
+			>
+				<ThinkingInputState label={statusLabel()} />
+			</Show>
 		</box>
 	);
 }

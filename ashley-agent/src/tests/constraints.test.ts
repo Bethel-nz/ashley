@@ -107,7 +107,7 @@ describe("evaluateConstraints", () => {
 	});
 
 	it("builds patch from forward mapping", () => {
-		const result = { user: "Bethel", score: 95 };
+		const result = { user: "User", score: 95 };
 		const constraints: StepConstraints = {
 			forward: [
 				{ to_step: "s2", mapping: { name: "$.user", final_score: "$.score" } },
@@ -117,7 +117,7 @@ describe("evaluateConstraints", () => {
 		expect(effect.patches).toHaveLength(1);
 		expect(effect.patches[0]!.step_id).toBe("s2");
 		expect(effect.patches[0]!.patch).toEqual({
-			name: "Bethel",
+			name: "User",
 			final_score: 95,
 		});
 	});
@@ -136,7 +136,7 @@ describe("evaluateConstraints", () => {
 	});
 
 	it("forward mapping with missing source path produces undefined value", () => {
-		const result = { name: "Bethel" };
+		const result = { name: "User" };
 		const constraints: StepConstraints = {
 			forward: [{ to_step: "s2", mapping: { score: "$.missing_field" } }],
 		};

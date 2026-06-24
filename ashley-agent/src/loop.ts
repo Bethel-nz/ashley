@@ -242,6 +242,17 @@ interface AgentLoopOptions {
 	 * isn't corrupted, since the higher-level mode already covers it.
 	 */
 	reflectiveProgress?: ReflectiveProgress;
+	/**
+	 * Per-turn model router. When provided, the loop calls
+	 * callProviderWithModel(pickModel(...), ...) for every LLM call within
+	 * the turn instead of opts.callLLM. Leave undefined to preserve the
+	 * legacy single-model behaviour — tests rely on this to mock callLLM.
+	 */
+	pickModel?: (input: {
+		userMessage: string;
+		isTrivial: boolean;
+		freeformEscalating: boolean;
+	}) => string;
 }
 
 interface TurnOptions {
@@ -381,7 +392,7 @@ export class AgentLoop {
 	}
 
 	private async _turn(userMessage: string, opts: TurnOptions): Promise<string> {
-		const { bridge, registry, sessionId, callLLM, approve, onToken } =
+		const { bridge, registry, sessionId, callLLM, approve, onToken, pickModel } =
 			this.opts;
 		const g = getGuardrails();
 
@@ -576,6 +587,25 @@ export class AgentLoop {
 			});
 		}
 
+		// Choose the model for this entire turn when a router is configured.
+		// `routedCall` either delegates to callProviderWithModel with the chosen
+		// model (production path, set by runtime.ts), or falls through to
+		// opts.callLLM (legacy path; tests rely on this so they can mock the LLM).
+		const chosenModel = pickModel?.({
+			userMessage,
+			isTrivial,
+			freeformEscalating: this._consecutiveFreeformTurns >= 2,
+		});
+		dbg("model:routed", {
+			chosenModel: chosenModel ?? "(legacy callLLM)",
+			isTrivial,
+			freeform: this._consecutiveFreeformTurns,
+		});
+		const routedCall: AgentLoopOptions["callLLM"] = chosenModel
+			? (sys, msgs, toolList, onTok) =>
+					callProviderWithModel(chosenModel, sys, msgs, toolList, { onToken: onTok })
+			: callLLM;
+
 		// Buffer the initial LLM call. If no tools are triggered, flush the buffer
 		// to onToken immediately — this is the final response. If tools ARE triggered,
 		// discard the buffer (initial text is an intermediate thought, not the answer)
@@ -583,7 +613,7 @@ export class AgentLoop {
 		let tokenBuffer = "";
 		const bufferingToken = (t: string) => { tokenBuffer += t; };
 
-		let llmResp = await callLLM(systemPrompt, messages, tools, bufferingToken);
+		let llmResp = await routedCall(systemPrompt, messages, tools, bufferingToken);
 		let iterations = 0;
 		const toolsUsed = new Set<string>();
 		const toolResultsHistory: Array<{ tool: string; summary: string }> = [];
@@ -794,7 +824,7 @@ export class AgentLoop {
 			}
 
 			// Silent — no onToken. Only the final post-loop response is shown.
-			llmResp = await callLLM(systemPrompt, messages, tools);
+			llmResp = await routedCall(systemPrompt, messages, tools);
 		}
 
 		// 4b. ENFORCE evaluate_own_response after plan_and_run
@@ -817,7 +847,7 @@ export class AgentLoop {
 					"This is mandatory. Call evaluate_own_response NOW to verify your answer " +
 					"before responding to the user.",
 			});
-			const evalResp = await callLLM(systemPrompt, messages, tools);
+			const evalResp = await routedCall(systemPrompt, messages, tools);
 			// Dispatch any evaluation tool calls
 			if (evalResp.toolCalls.length > 0) {
 				messages.push({
@@ -849,7 +879,7 @@ export class AgentLoop {
 						content: JSON.stringify(output),
 					});
 				}
-				llmResp = await callLLM(systemPrompt, messages, tools);
+				llmResp = await routedCall(systemPrompt, messages, tools);
 			} else {
 				llmResp = evalResp;
 			}
@@ -941,7 +971,7 @@ export class AgentLoop {
 					dbg("reflective:correction", { issues: issues.length });
 					messages.push({ role: "assistant", content: llmResp.text ?? "" });
 					messages.push({ role: "user", content: correctionMsg });
-					const revised = await callLLM(systemPrompt, messages, []);
+					const revised = await routedCall(systemPrompt, messages, []);
 					if (revised.text) llmResp = revised;
 				}
 			}
@@ -1007,7 +1037,7 @@ export class AgentLoop {
 			session_id: sessionId,
 			user_msg: opts.synthetic ? "" : userMessage,
 			ashley_msg: llmResp.text,
-			tools_used: llmResp.toolCalls.map((tc) => tc.name),
+			tools_used: [...toolsUsed],
 		});
 
 		return llmResp.text;

@@ -25,7 +25,7 @@ export function SectionTitle(props: {
 				<strong>{props.title}</strong>
 			</text>
 			<box flexGrow={1} />
-			{props.right}
+			{props.right ? <box marginRight={props.meta ? 1 : 0}>{props.right}</box> : null}
 			{props.meta ? (
 				<text fg={UI.muted}>
 					<em>{props.meta}</em>

@@ -5,13 +5,13 @@ import { padR, padL } from "../../utils";
 import { FrameProgress } from "../FrameProgress";
 import { EmptyState, SectionTitle, UI } from "../ui";
 
-export function PromptTab() {
+export function PromptTab(props: { vertical?: boolean }) {
 	const { state } = useTui();
 	const dims = useTerminalDimensions();
 	const p = state.prompt;
-	const compact = () => dims().width < 92;
-	const nameWidth = () => (compact() ? 18 : 28);
-	const totalBarWidth = () => (compact() ? 18 : 30);
+	const compact = () => props.vertical || dims().width < 92;
+	const nameWidth = () => (props.vertical ? 22 : compact() ? 18 : 28);
+	const totalBarWidth = () => (props.vertical ? 14 : compact() ? 18 : 30);
 
 	return (
 		<box flexDirection="column">
@@ -28,16 +28,33 @@ export function PromptTab() {
 
 			<For each={p.layers}>
 				{(l) => (
-					<box flexDirection="row" gap={1}>
-						<text fg={l.on ? UI.good : UI.faint}>{l.on ? "[x]" : "[ ]"}</text>
-						<text fg={l.on ? UI.text : UI.muted}>
-							<strong>{padR(l.name, nameWidth())}</strong>
-						</text>
-						<text fg={UI.muted}>{padL(l.tokens.toString(), 6)} tok</text>
-						<Show when={!compact()}>
-							<text fg={UI.muted}>{l.note}</text>
-						</Show>
-					</box>
+					<Show
+						when={props.vertical}
+						fallback={
+							<box flexDirection="row" gap={1}>
+								<text fg={l.on ? UI.good : UI.faint}>{l.on ? "[x]" : "[ ]"}</text>
+								<text fg={l.on ? UI.text : UI.muted}>
+									<strong>{padR(l.name, nameWidth())}</strong>
+								</text>
+								<text fg={UI.muted}>{padL(l.tokens.toString(), 6)} tok</text>
+								<Show when={!compact()}>
+									<text fg={UI.muted}>{l.note}</text>
+								</Show>
+							</box>
+						}
+					>
+						<box flexDirection="column" marginBottom={1}>
+							<box flexDirection="row" gap={1}>
+								<text fg={l.on ? UI.good : UI.faint}>{l.on ? "[x]" : "[ ]"}</text>
+								<text fg={l.on ? UI.text : UI.muted}>
+									<strong>{l.name}</strong>
+								</text>
+								<box flexGrow={1} />
+								<text fg={UI.muted}>{`${l.tokens} tok`}</text>
+							</box>
+							<text fg={UI.faint}>{l.note}</text>
+						</box>
+					</Show>
 				)}
 			</For>
 

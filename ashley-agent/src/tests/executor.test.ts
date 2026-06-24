@@ -444,7 +444,7 @@ describe("PlanExecutor", () => {
 		const { bridge, calls } = makeMockBridge(steps);
 		const registry = {
 			dispatch: async (name: string, input: unknown) => {
-				if (name === "tool_1") return { name: "Bethel" };
+				if (name === "tool_1") return { name: "User" };
 				s2ReceivedInput = input;
 				return { done: true };
 			},
@@ -455,7 +455,7 @@ describe("PlanExecutor", () => {
 		const executor = new PlanExecutor(bridge, registry);
 		await executor.run("plan-1", approve);
 
-		expect((s2ReceivedInput as any).user_name).toBe("Bethel");
+		expect((s2ReceivedInput as any).user_name).toBe("User");
 		expect(
 			calls.some((c) => c.op === "patch_plan_step_input" && c.step_id === "s2"),
 		).toBe(true);

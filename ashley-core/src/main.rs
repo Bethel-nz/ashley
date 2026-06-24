@@ -9,6 +9,7 @@ mod memory;
 mod presence;
 mod provider;
 mod telemetry;
+mod tom;
 mod vision;
 mod worker;
 
@@ -175,6 +176,7 @@ async fn main() -> Result<()> {
         let db = state.db.clone();
         let workers_cap = Arc::clone(&workers);
         let counter = Arc::clone(&pending_consolidate);
+        let data_dir = state.data_dir.clone();
 
         tokio::spawn(async move {
             let mut listener = db.listen("conversation_turns");
@@ -186,7 +188,10 @@ async fn main() -> Result<()> {
                             // Debounce: run consolidation every 10 new turns
                             if count >= 10 {
                                 counter.store(0, Ordering::SeqCst);
-                                let config = worker::consolidation::ConsolidationConfig::default();
+                                let config = worker::consolidation::ConsolidationConfig {
+                                    data_dir: data_dir.clone(),
+                                    ..Default::default()
+                                };
                                 match worker::consolidation::run_consolidation(&db, &config).await {
                                     Ok(report) => {
                                         crate::dbg!(

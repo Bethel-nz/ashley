@@ -28,4 +28,16 @@ describe("IdleEngine", () => {
 		// This test verifies the engine structure works.
 		expect(onIdle).not.toHaveBeenCalled();
 	});
+
+	it("includes recent tool calls in idle context", async () => {
+		const bridge = makeMockBridge();
+		const engine = new IdleEngine(bridge, mock(async () => {}));
+
+		engine.noteToolCall("get_weather", { location: "London" }, true);
+		const context = await (engine as any).fetchContext();
+
+		expect(context.tools).toContain("get_weather");
+		expect(context.text).toContain("get_weather");
+		expect(context.text).toContain("London");
+	});
 });

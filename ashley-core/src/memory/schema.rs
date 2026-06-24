@@ -104,6 +104,35 @@ pub async fn init_schema(db: &Aurora) -> Result<()> {
                 value_json:    String!
                 updated_at:    String!
             }
+
+            define collection epistemic_state if not exists {
+                proposition_hash: String! @unique
+                value_json:       String!
+            }
+
+            define collection utility_weights if not exists {
+                value_json: String!
+                updated_at: String!
+            }
+
+            define collection active_intentions if not exists {
+                id:          String! @unique
+                description: String!
+                desire:      String!
+                status:      String! @indexed
+                created_at:  String!
+            }
+
+            define collection second_order if not exists {
+                value_json: String!
+                updated_at: String!
+            }
+
+            define collection trajectory_pairs if not exists {
+                id:         String! @unique
+                value_json: String!
+                created_at: String!
+            }
         }
     "#
         .to_string(),

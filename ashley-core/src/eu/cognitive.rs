@@ -10,6 +10,7 @@
 // updates with more exploration.
 
 use crate::memory::cognitive_params::CognitiveParams;
+use serde::{Deserialize, Serialize};
 
 /// A belief about a user preference, stored in log-odds space.
 ///
@@ -17,7 +18,7 @@ use crate::memory::cognitive_params::CognitiveParams;
 /// logit = 0  => p = 0.5 (complete uncertainty)
 /// logit > 0  => p > 0.5 (belief倾向于 true)
 /// logit < 0  => p < 0.5 (belief倾向于 false)
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Belief {
     pub name: String,
     pub logit: f64,
@@ -39,21 +40,28 @@ impl Belief {
 
     /// Update belief given evidence.
     ///
+    /// Returns the signed evidence delta applied (log_likelihood_ratio * trust_weight),
+    /// which is used by the DriftMonitor for changepoint detection.
+    ///
     /// # Arguments
     /// * `likelihood_ratio` — P(evidence | belief=true) / P(evidence | belief=false)
     /// * `trust_weight` — epistemic trust scaling (0.0 = ignore, 1.0 = full weight)
-    pub fn update(&mut self, likelihood_ratio: f64, trust_weight: f64) {
+    pub fn update(&mut self, likelihood_ratio: f64, trust_weight: f64) -> f64 {
         if likelihood_ratio <= 0.0 || !likelihood_ratio.is_finite() {
-            return;
+            return 0.0;
         }
         let log_likelihood_ratio = likelihood_ratio.ln();
-        self.logit += log_likelihood_ratio * trust_weight as f64;
+        let delta = log_likelihood_ratio * trust_weight as f64;
+        let prev = self.logit;
+        self.logit += delta;
         // Prevent extreme certainty (numerical stability)
         self.logit = self.logit.clamp(-10.0, 10.0);
+        self.logit - prev
     }
 }
 
 /// CODA belief updater for user preference learning.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CodaEngine {
     pub beliefs: Vec<Belief>,
 }
@@ -85,39 +93,46 @@ impl CodaEngine {
         feedback_positive: bool,
         action_type: &str,
         cognitive: &CognitiveParams,
-    ) {
+    ) -> Vec<(String, f64, f64)> {
         let trust = cognitive.epistemic_trust;
+        let mut deltas = Vec::new();
 
         match action_type {
             "notify" | "proactive_suggestion" => {
                 let lr = if feedback_positive { 2.0 } else { 0.5 };
                 if let Some(b) = self.belief_mut("prefers_proactive") {
-                    b.update(lr, trust);
+                    let d = b.update(lr, trust);
+                    deltas.push((b.name.clone(), d, b.logit));
                 }
                 if let Some(b) = self.belief_mut("tolerates_interruptions") {
-                    b.update(lr, trust);
+                    let d = b.update(lr, trust);
+                    deltas.push((b.name.clone(), d, b.logit));
                 }
             }
             "research_task" | "browser_task" => {
                 let lr = if feedback_positive { 1.5 } else { 0.67 };
                 if let Some(b) = self.belief_mut("prefers_detail") {
-                    b.update(lr, trust);
+                    let d = b.update(lr, trust);
+                    deltas.push((b.name.clone(), d, b.logit));
                 }
             }
             "summarize" | "brief" => {
                 let lr = if feedback_positive { 1.5 } else { 0.67 };
                 if let Some(b) = self.belief_mut("prefers_brevity") {
-                    b.update(lr, trust);
+                    let d = b.update(lr, trust);
+                    deltas.push((b.name.clone(), d, b.logit));
                 }
             }
             _ => {
-                // Generic feedback: update consistency belief
                 let lr = if feedback_positive { 1.2 } else { 0.83 };
                 if let Some(b) = self.belief_mut("values_accuracy_over_speed") {
-                    b.update(lr, trust);
+                    let d = b.update(lr, trust);
+                    deltas.push((b.name.clone(), d, b.logit));
                 }
             }
         }
+
+        deltas
     }
 
     /// Update correction_rate and epistemic_trust based on feedback history.
@@ -185,12 +200,10 @@ impl CodaEngine {
     }
 }
 
-/// Compute log-odds (logit) from probability.
 fn logit(p: f64) -> f64 {
     (p / (1.0 - p)).ln()
 }
 
-/// Sigmoid / logistic function.
 #[allow(dead_code)]
 fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
@@ -209,13 +222,22 @@ pub fn compute_engagement_score(turns: &[crate::memory::turns::Turn]) -> f32 {
     let mut score = 0.5f32;
 
     // Factor 1: Question density (more questions = more engaged)
+    // Tokenize and match whole words to avoid substring false positives
+    // (e.g. "show" should not match "how", "however" should not match "how")
     let question_count = turns
         .iter()
         .filter(|t| {
-            t.user_msg.contains('?')
-                || t.user_msg.to_lowercase().contains("how")
-                || t.user_msg.to_lowercase().contains("what")
-                || t.user_msg.to_lowercase().contains("why")
+            if t.user_msg.contains('?') {
+                return true;
+            }
+            let lower = t.user_msg.to_lowercase();
+            let question_words: std::collections::HashSet<&str> = lower
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|w| !w.is_empty())
+                .collect();
+            question_words.contains("how")
+                || question_words.contains("what")
+                || question_words.contains("why")
         })
         .count();
     let question_ratio = question_count as f32 / turns.len() as f32;
@@ -233,15 +255,18 @@ pub fn compute_engagement_score(turns: &[crate::memory::turns::Turn]) -> f32 {
     score += tool_ratio * 0.1;
 
     // Factor 4: Correction signals (explicit corrections = high engagement)
+    // Use whole-word matching to avoid false positives on substrings like "prefix" for "fix".
     let correction_signals = turns
         .iter()
         .filter(|t| {
             let msg = t.user_msg.to_lowercase();
-            msg.contains("wrong")
-                || msg.contains("incorrect")
-                || msg.contains("not right")
-                || msg.contains("fix")
-                || msg.contains("correction")
+            // Tokenize into whole words
+            let words: Vec<&str> = msg.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            words.iter().any(|w| {
+                matches!(*w, "wrong" | "incorrect" | "fix" | "correction")
+            }) || msg.contains("not right")
         })
         .count();
     let correction_ratio = correction_signals as f32 / turns.len() as f32;
@@ -360,6 +385,26 @@ mod tests {
         ];
         let score = compute_engagement_score(&turns);
         assert!(score > 0.6, "questions should boost engagement: {}", score);
+    }
+
+    #[test]
+    fn test_engagement_show_not_question() {
+        // "show me the file" should NOT count as a question signal
+        // (relevant after Phase 3 whole-word matching fix)
+        let turns = vec![
+            crate::memory::turns::Turn {
+                id: "1".into(),
+                session_id: "s".into(),
+                user_msg: "Show me the file".into(),
+                ashley_msg: "Here.".into(),
+                tools_used: vec![],
+                created_at: chrono::Utc::now().to_rfc3339(),
+            },
+        ];
+        let score = compute_engagement_score(&turns);
+        // Baseline is 0.5 + 0 from questions (0.2) + some from length and tools
+        // Since there are no '?', no whole-word "how/what/why", this should be ~0.5-0.6
+        assert!(score < 0.65, "show should not boost engagement as question: {}", score);
     }
 
     #[test]

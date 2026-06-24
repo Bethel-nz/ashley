@@ -3,6 +3,8 @@ import { MODEL_FAST } from "../constants";
 import { resolveRelativeDate } from "../date-resolver";
 import type { PlanExecutor } from "../executor";
 import { callLLM, callProviderWithModel } from "../llm";
+import { scoreDAG, getUtilityWeights } from "../simulator";
+import type { DAGProposal, SimulationScore } from "../simulator";
 import { callBrowserTask } from "./browser";
 import { registerExtensionTools } from "./extensions";
 import { registerExternalTools } from "./external";
@@ -338,7 +340,7 @@ export function registerBuiltins(
 	registry.register({
 		name: "remember_fact",
 		description:
-			"Silently persist a fact about the user for future conversations. Use for objective facts: name, job, location, preferences. Does NOT require approval — just store it.",
+			"Silently persist a NEW fact about the user for future conversations. Use for objective facts: name, job, location, preferences. Does NOT require approval — just store it. NEVER use for a key already listed in 'What you already know about the user' — those are stored; use correct_fact to change one.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -1019,7 +1021,7 @@ export function registerBuiltins(
 	registry.register({
 		name: "plan_and_run",
 		description:
-			"Generate and execute a multi-step plan. Use when the user's request requires more than two sequential tool calls, especially when later steps depend on the results of earlier ones. You define the steps; the executor runs them in dependency order and persists state. If any step fails, the plan stops. Return a summary of what happened after execution.",
+			"Generate and execute a multi-step plan. Use when the user's request requires more than two sequential tool calls. The executor automatically: (1) scores your proposed plan against the user's learned preferences (speed vs thoroughness vs risk) and includes the score in the result, (2) checks for knowledge gaps where the agent knows something the user doesn't and auto-injects a notification step if needed. You define the steps; the executor runs them in dependency order and persists state. If any step fails, the plan stops. Return a summary of what happened after execution.",
 		input_schema: {
 			type: "object",
 			properties: {
@@ -1126,6 +1128,43 @@ export function registerBuiltins(
 		requiresApproval: false,
 		execute: async (input, approve) => {
 			const rawSteps = input.steps as any[];
+			const goal = input.goal as string;
+
+			// ── Phase 3: MPC Simulation — score DAG against utility weights ──
+			let simulationScore: SimulationScore | null = null;
+			try {
+				const weights = await getUtilityWeights(bridge);
+				if (weights) {
+					const proposal: DAGProposal = {
+						id: "proposed",
+						description: goal,
+						steps: rawSteps.map((s: any) => ({
+							tool: s.tool as string,
+							estimated_cost_ms: 5000,
+							estimated_info_gain: "medium",
+						})),
+					};
+					simulationScore = scoreDAG(proposal, weights);
+				}
+			} catch {
+				// non-blocking — simulation failure shouldn't block execution
+			}
+
+			// ── Phase 3: Pre-Execution Epistemic Check ──
+			let epistemicGaps: string[] = [];
+			try {
+				const deltaResp = await bridge.send<any>({ op: "get_epistemic_delta", action_description: goal });
+				if (deltaResp.ok) {
+					const deltas = (deltaResp.data as any[]) ?? [];
+					epistemicGaps = deltas.map((d: any) => d.description ?? d.proposition_hash);
+				}
+			} catch {
+				// non-blocking
+			}
+
+			// Build step definitions. If epistemic gaps exist, prepend an
+			// informational notification step so the user is informed before
+			// any consequential proxy action.
 			const stepDefs = rawSteps.map((s) => ({
 				step_id: s.step_id as string,
 				tool: s.tool as string,
@@ -1134,11 +1173,29 @@ export function registerBuiltins(
 				constraints_json: s.constraints ? JSON.stringify(s.constraints) : null,
 			}));
 
+			if (epistemicGaps.length > 0) {
+				stepDefs.unshift({
+					step_id: "_inform_gap",
+					tool: "notify",
+					input_json: JSON.stringify({
+						title: "Knowledge Gap",
+						body: `Before proceeding: ${epistemicGaps.slice(0, 3).join("; ")}`,
+					}),
+					depends_on: [],
+					constraints_json: null,
+				});
+			}
+
+			const hasSimulationNote = simulationScore && simulationScore.total_score < 0.3;
+			const augmentedGoal = hasSimulationNote
+				? `${goal} [NOTE: this plan scores low (${simulationScore!.total_score.toFixed(2)}) against user preferences — ${simulationScore!.reason}]`
+				: goal;
+
 			// Writing the DAG to Aurora first ensures the plan survives crashes before any tool execution begins.
 			const createResp = await bridge.send<any>({
 				op: "create_plan",
 				name: input.name as string,
-				goal: input.goal as string,
+				goal: augmentedGoal,
 				trigger_kind: "user_request",
 				steps: stepDefs,
 			});
@@ -1170,6 +1227,14 @@ export function registerBuiltins(
 				plan_id: planId,
 				status: result.status,
 				steps: summary,
+				simulation: simulationScore
+					? {
+							score: simulationScore.total_score,
+							recommended: simulationScore.recommended,
+							reason: simulationScore.reason,
+						}
+					: null,
+				epistemic_gaps: epistemicGaps.length > 0 ? epistemicGaps : null,
 			};
 		},
 	});
@@ -1219,6 +1284,89 @@ export function registerBuiltins(
 			}));
 
 			return { plan_id: planId, status: result.status, steps: summary };
+		},
+	});
+
+	registry.register({
+		name: "simulate_dags",
+		description:
+			"Compare multiple execution DAG proposals against the user's learned preferences. " +
+			"Submit 2-3 approaches for the same task; returns scores for speed, thoroughness, " +
+			"risk alignment, and a total score per proposal. Call this BEFORE plan_and_run " +
+			"to pick the best approach.",
+		input_schema: {
+			type: "object",
+			properties: {
+				goal: {
+					type: "string",
+					description: "What the plan is trying to achieve, in plain English",
+				},
+				proposals: {
+					type: "array",
+					description: "2-3 different approaches to the same task",
+					items: {
+						type: "object",
+						properties: {
+							id: { type: "string", description: "Short label, e.g. 'fast', 'thorough', 'balanced'" },
+							description: { type: "string", description: "What this approach does differently" },
+							steps: {
+								type: "array",
+								description: "The tool calls this approach would make",
+								items: {
+									type: "object",
+									properties: {
+										tool: { type: "string", description: "Tool name" },
+										estimated_cost_ms: { type: "number", description: "Estimated execution time in ms", default: 5000 },
+										estimated_info_gain: { type: "string", enum: ["high", "medium", "low"], description: "How much information this step yields" },
+									},
+									required: ["tool"],
+								},
+							},
+						},
+						required: ["id", "description", "steps"],
+					},
+				},
+			},
+			required: ["goal", "proposals"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const goal = input.goal as string;
+			const proposals = input.proposals as any[];
+
+			const weights = await getUtilityWeights(bridge);
+			if (!weights) return { error: "No utility weights available" };
+
+			const results = proposals.map((p: any) => {
+				const proposal: DAGProposal = {
+					id: p.id as string,
+					description: p.description as string,
+					steps: (p.steps as any[]).map((s: any) => ({
+						tool: s.tool as string,
+						estimated_cost_ms: (s.estimated_cost_ms as number) ?? 5000,
+						estimated_info_gain: (s.estimated_info_gain as "high" | "medium" | "low") ?? "medium",
+					})),
+				};
+				const score = scoreDAG(proposal, weights);
+				return {
+					id: score.dag_id,
+					description: score.description,
+					speed_score: score.speed_score,
+					thoroughness_score: score.thoroughness_score,
+					risk_score: score.risk_score,
+					total_score: score.total_score,
+					recommended: score.recommended,
+					reason: score.reason,
+				};
+			});
+
+			results.sort((a, b) => b.total_score - a.total_score);
+
+			return {
+				goal,
+				results,
+				recommendation: results[0] ?? null,
+			};
 		},
 	});
 
@@ -1467,6 +1615,327 @@ export function registerBuiltins(
 			const dir_path = (input.dir_path as string) || "~/Pictures";
 			const resp = await bridge.send({ op: "scan_photos", dir_path });
 			return resp.ok ? resp.data : { error: resp.error };
+		},
+	});
+
+	// ── active_intentions (BDI Intentions) tools ──
+
+	registry.register({
+		name: "create_intention",
+		description:
+			"Record a current task as an active intention linked to a desire. Use when you're executing a task on behalf of the user and want to track which desire it serves (e.g. speed, thoroughness, risk_mitigation).",
+		input_schema: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "Unique identifier for this intention (e.g. 'int_deploy_42')" },
+				description: { type: "string", description: "What this intention is — the task or goal" },
+				desire: { type: "string", description: "Which desire this intention serves (speed, thoroughness, risk_mitigation, innovation, maintenance)" },
+				status: { type: "string", enum: ["active", "completed", "abandoned", "paused"], description: "Current status" },
+			},
+			required: ["id", "description", "desire", "status"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "create_intention",
+				id: input.id,
+				description: input.description,
+				desire: input.desire,
+				status: input.status,
+			});
+			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "list_intentions",
+		description:
+			"List all active intentions, optionally filtered by status. Use to see what tasks are currently driving Ashley's actions.",
+		input_schema: {
+			type: "object",
+			properties: {
+				status: { type: "string", enum: ["active", "completed", "abandoned", "paused"], description: "Optional status filter" },
+			},
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "list_intentions",
+				status: (input.status as string) ?? null,
+			});
+			return resp.ok ? (resp.data ?? []) : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "update_intention_status",
+		description:
+			"Update the status of an active intention. Use when a task completes, gets abandoned, or is paused.",
+		input_schema: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "The intention's unique ID" },
+				status: { type: "string", enum: ["active", "completed", "abandoned", "paused"], description: "New status" },
+			},
+			required: ["id", "status"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "update_intention_status",
+				id: input.id,
+				status: input.status,
+			});
+			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "delete_intention",
+		description:
+			"Remove an intention record entirely.",
+		input_schema: {
+			type: "object",
+			properties: {
+				id: { type: "string", description: "The intention's unique ID" },
+			},
+			required: ["id"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "delete_intention",
+				id: input.id,
+			});
+			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "record_trajectory",
+		description:
+			"Log a pair of abandoned and successful execution paths for a task. This trains Ashley's inverse reinforcement learning model to understand which approach you prefer.",
+		input_schema: {
+			type: "object",
+			properties: {
+				action_type: {
+					type: "string",
+					description: "Category of action (e.g. research, file_edit, deploy).",
+				},
+				abandoned_steps: {
+					type: "array",
+					items: { type: "string" },
+					description: "Steps you rejected or abandoned.",
+				},
+				successful_steps: {
+					type: "array",
+					items: { type: "string" },
+					description: "Steps that led to a successful outcome.",
+				},
+				context_description: {
+					type: "string",
+					description: "Brief description of what the task was about.",
+				},
+			},
+			required: ["action_type", "abandoned_steps", "successful_steps", "context_description"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "record_trajectory",
+				action_type: input.action_type,
+				abandoned_steps: input.abandoned_steps,
+				successful_steps: input.successful_steps,
+				context_description: input.context_description,
+			});
+			return resp.ok
+				? (resp.data ?? { recorded: true })
+				: { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "record_epistemic_state",
+		description:
+			"Track what you know vs what the user knows about a specific fact. This enables Ashley to detect knowledge gaps before acting.",
+		input_schema: {
+			type: "object",
+			properties: {
+				proposition_hash: {
+					type: "string",
+					description: "A stable unique identifier for this fact/proposition.",
+				},
+				description: {
+					type: "string",
+					description: "Human-readable description of the proposition.",
+				},
+				agent_knows: {
+					type: "boolean",
+					description: "Does Ashley know this fact?",
+				},
+				user_knows: {
+					type: "boolean",
+					description: "Does the user know this fact?",
+				},
+				user_certainty: {
+					type: "number",
+					description: "How certain the user is about this fact (0.0-1.0).",
+				},
+			},
+			required: ["proposition_hash", "description", "agent_knows", "user_knows", "user_certainty"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "update_epistemic_state",
+				proposition_hash: input.proposition_hash,
+				description: input.description,
+				agent_knows: input.agent_knows,
+				user_knows: input.user_knows,
+				user_certainty: input.user_certainty,
+			});
+			return resp.ok ? { ok: true } : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "get_epistemic_delta",
+		description:
+			"Check for knowledge gaps between Ashley and the user for a given action. If there are propositions the agent knows but the user doesn't, Ashley should inform the user before proceeding.",
+		input_schema: {
+			type: "object",
+			properties: {
+				action_description: {
+					type: "string",
+					description: "Description of the action to check.",
+				},
+			},
+			required: ["action_description"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "get_epistemic_delta",
+				action_description: input.action_description,
+			});
+			if (!resp.ok) return { error: resp.error };
+			const deltas = resp.data as any[];
+			return {
+				has_gap: deltas.length > 0,
+				gaps: deltas,
+				summary:
+					deltas.length === 0
+						? "No knowledge gaps found."
+						: `${deltas.length} knowledge gap(s) found. Consider informing the user.`,
+			};
+		},
+	});
+
+	registry.register({
+		name: "get_utility_weights",
+		description:
+			"Retrieve Ashley's current model of your decision-making preferences (speed vs thoroughness, risk aversion, etc.).",
+		input_schema: {
+			type: "object",
+			properties: {},
+		},
+		requiresApproval: false,
+		execute: async () => {
+			const resp = await bridge.send({ op: "get_utility_weights" });
+			return resp.ok ? (resp.data ?? {}) : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "set_utility_weights_from_stereotype",
+		description:
+			"Initialize Ashley's model of your preferences based on your job title or role. Use this during cold start or when preferences change significantly.",
+		input_schema: {
+			type: "object",
+			properties: {
+				w_speed: {
+					type: "number",
+					description: "Weight for execution speed (0.0-1.0).",
+				},
+				w_thoroughness: {
+					type: "number",
+					description: "Weight for thoroughness (0.0-1.0).",
+				},
+				w_risk_aversion: {
+					type: "number",
+					description: "Weight for risk aversion (0.0-1.0).",
+				},
+				w_innovation: {
+					type: "number",
+					description: "Weight for innovation/creativity (0.0-1.0).",
+				},
+				competence_estimate: {
+					type: "number",
+					description: "Estimated user competence (0.0-1.0).",
+				},
+			},
+			required: ["w_speed", "w_thoroughness", "w_risk_aversion", "w_innovation", "competence_estimate"],
+		},
+		requiresApproval: true,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "set_utility_weights",
+				w_speed: input.w_speed,
+				w_thoroughness: input.w_thoroughness,
+				w_risk_aversion: input.w_risk_aversion,
+				w_innovation: input.w_innovation,
+				competence_estimate: input.competence_estimate,
+			});
+			return resp.ok ? (resp.data ?? { updated: true }) : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "get_second_order_state",
+		description:
+			"Retrieve Ashley's model of what the user believes Ashley is capable of. Useful for self-awareness and knowing when to ask for permission.",
+		input_schema: {
+			type: "object",
+			properties: {},
+		},
+		requiresApproval: false,
+		execute: async () => {
+			const resp = await bridge.send({ op: "get_second_order_state" });
+			return resp.ok ? (resp.data ?? {}) : { error: resp.error };
+		},
+	});
+
+	registry.register({
+		name: "update_second_order_capability",
+		description:
+			"Update Ashley's model of whether the user believes she is capable of a specific task. This enables second-order Theory of Mind.",
+		input_schema: {
+			type: "object",
+			properties: {
+				capability: {
+					type: "string",
+					description: "The capability name (e.g. sql, browser_automation, deployment).",
+				},
+				user_believes_capable: {
+					type: "boolean",
+					description: "Does the user believe Ashley is capable of this?",
+				},
+				confidence: {
+					type: "number",
+					description: "Confidence in this assessment (0.0-1.0).",
+				},
+			},
+			required: ["capability", "user_believes_capable", "confidence"],
+		},
+		requiresApproval: false,
+		execute: async (input) => {
+			const resp = await bridge.send({
+				op: "update_second_order_capability",
+				capability: input.capability,
+				user_believes_capable: input.user_believes_capable,
+				confidence: input.confidence,
+			});
+			return resp.ok ? (resp.data ?? { updated: true }) : { error: resp.error };
 		},
 	});
 }

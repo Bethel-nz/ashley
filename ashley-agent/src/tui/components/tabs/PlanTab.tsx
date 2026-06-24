@@ -1,5 +1,5 @@
 import { For, Show, createMemo } from "solid-js";
-import { useTerminalDimensions } from "@opentui/solid";
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid";
 import { useTui } from "../../context";
 import { padR, truncate } from "../../utils";
 import type { PlanRun, PlanStep } from "../../state";
@@ -84,16 +84,17 @@ function buildDagLayout(steps: PlanStep[], nodeWidth: number, gap: number): DagL
 	return { levels, positions, nodeSpan };
 }
 
-function DagNode(props: { step: PlanStep; width: number }) {
+function DagNode(props: { step: PlanStep; width: number; selected?: boolean; onSelect?: () => void }) {
 	const st = props.step;
 	return (
 		<box
 			flexDirection="column"
 			width={props.width}
 			border
-			borderColor={st.status === "running" ? UI.good : UI.border}
-			backgroundColor={st.status === "running" ? UI.panelRaised : UI.bg}
+			borderColor={props.selected ? UI.text : st.status === "running" ? UI.good : UI.border}
+			backgroundColor={props.selected || st.status === "running" ? UI.panelRaised : UI.bg}
 			paddingX={1}
+			onMouseDown={props.onSelect}
 		>
 			<box flexDirection="row">
 				<box flexDirection="row" gap={1}>
@@ -195,7 +196,7 @@ function DagConnectors(props: { layout: DagLayout; levelIndex: number }) {
 	);
 }
 
-function DagRenderer(props: { steps: PlanStep[]; nodeWidth: number }) {
+function DagRenderer(props: { steps: PlanStep[]; nodeWidth: number; selectedStepId?: string; onSelectStep?: (id: string) => void }) {
 	const gap = 2;
 	const layout = createMemo(() => buildDagLayout(props.steps, props.nodeWidth, gap));
 
@@ -205,11 +206,60 @@ function DagRenderer(props: { steps: PlanStep[]; nodeWidth: number }) {
 				{(level, index) => (
 					<box flexDirection="column" gap={0}>
 						<box flexDirection="row" gap={gap}>
-							<For each={level}>{(step) => <DagNode step={step} width={props.nodeWidth} />}</For>
+							<For each={level}>
+								{(step) => (
+									<DagNode
+										step={step}
+										width={props.nodeWidth}
+										selected={props.selectedStepId === step.id}
+										onSelect={() => props.onSelectStep?.(step.id)}
+									/>
+								)}
+							</For>
 						</box>
 						<Show when={index() < layout().levels.length - 1}>
 							<DagConnectors layout={layout()} levelIndex={index()} />
 						</Show>
+					</box>
+				)}
+			</For>
+		</box>
+	);
+}
+
+function CompactDagRenderer(props: { steps: PlanStep[]; selectedStepId?: string; onSelectStep?: (id: string) => void }) {
+	const levels = createMemo(() => buildDagLevels(props.steps));
+
+	return (
+		<box flexDirection="column" marginTop={1}>
+			<SectionTitle title="dag" meta="vertical" />
+			<For each={levels()}>
+				{(level, levelIndex) => (
+					<box flexDirection="column" marginBottom={1}>
+						<text fg={UI.faint}>{`depth ${levelIndex()}`}</text>
+						<For each={level}>
+							{(step) => (
+								<box
+									flexDirection="column"
+									paddingX={1}
+									backgroundColor={props.selectedStepId === step.id ? UI.panelRaised : UI.bg}
+									onMouseDown={() => props.onSelectStep?.(step.id)}
+								>
+									<box flexDirection="row" gap={1}>
+										<text fg={statusColor(step.status)}>
+											{props.selectedStepId === step.id ? "▶" : statusGlyph(step.status)}
+										</text>
+										<text fg={UI.text}>
+											<strong>{step.id}</strong>
+										</text>
+										<text fg={UI.muted}>{truncate(step.tool, 24)}</text>
+									</box>
+									<text fg={UI.faint}>
+										{step.deps.length > 0 ? `from ${step.deps.join(", ")}` : "root"}
+									</text>
+								</box>
+							)}
+						</For>
 					</box>
 				)}
 			</For>
@@ -229,13 +279,82 @@ function historyLabel(run: PlanRun, width: number) {
 	return truncate(title.replace(/\s+/g, " "), width);
 }
 
-export function PlanTab() {
+function detailText(step: PlanStep) {
+	const input = step.inputJson || step.args;
+	const output = step.resultJson || step.result || "";
+	const parts = [
+		step.reason ? `reason: ${step.reason}` : "",
+		input ? `input: ${formatJsonish(input)}` : "",
+		output ? `result: ${formatJsonish(output)}` : "",
+	].filter(Boolean);
+	return parts.length > 0 ? parts.join("\n") : "no details captured for this step";
+}
+
+function formatJsonish(value: string) {
+	try {
+		return JSON.stringify(JSON.parse(value), null, 2);
+	} catch {
+		return value;
+	}
+}
+
+function detailLines(step: PlanStep, width: number, maxLines: number) {
+	const safeWidth = Math.max(12, width);
+	const lines = detailText(step)
+		.split(/\r?\n/)
+		.flatMap((line) => {
+			if (line.length <= safeWidth) return [line];
+			const chunks: string[] = [];
+			for (let i = 0; i < line.length; i += safeWidth) {
+				chunks.push(line.slice(i, i + safeWidth));
+			}
+			return chunks;
+		});
+	const clipped = lines.slice(0, maxLines);
+	if (lines.length > clipped.length) clipped.push("...");
+	return clipped;
+}
+
+function StepDetailDrawer(props: { step?: PlanStep; width: number }) {
+	return (
+		<box flexDirection="column" border borderColor={UI.borderSoft} paddingX={1} marginTop={1}>
+			<Show
+				when={props.step}
+				fallback={<text fg={UI.muted}>{"select a step to inspect inputs, results, deps, and timing"}</text>}
+			>
+				{(step) => (
+					<box flexDirection="column">
+						<box flexDirection="row" gap={1}>
+							<text fg={statusColor(step().status)}>{statusGlyph(step().status)}</text>
+							<text fg={UI.text}>
+								<strong>{step().id}</strong>
+							</text>
+							<text fg={UI.muted}>{step().tool}</text>
+							<box flexGrow={1} />
+							<Show when={step().ms}>
+								<text fg={UI.faint}>{`${step().ms}ms`}</text>
+							</Show>
+						</box>
+						<text fg={UI.faint}>
+							{step().deps.length > 0 ? `deps ${step().deps.join(", ")}` : "root step"}
+						</text>
+						<For each={detailLines(step(), props.width - 4, 8)}>
+							{(line) => <text fg={UI.muted}>{line}</text>}
+						</For>
+					</box>
+				)}
+			</Show>
+		</box>
+	);
+}
+
+export function PlanTab(props: { vertical?: boolean }) {
 	const { state, actions } = useTui();
 	const dims = useTerminalDimensions();
-	const compact = () => dims().width < 118;
-	const showHistory = () => dims().width >= 92;
-	const toolWidth = () => (compact() ? 16 : 22);
-	const argsWidth = () => (compact() ? 22 : 32);
+	const compact = () => props.vertical || dims().width < 118;
+	const showHistory = () => props.vertical || dims().width >= 92;
+	const toolWidth = () => (props.vertical ? 20 : compact() ? 16 : 22);
+	const argsWidth = () => (props.vertical ? 34 : compact() ? 22 : 32);
 	const selectedRun = () =>
 		state.selectedPlanId
 			? state.planHistory.find((run) => run.id === state.selectedPlanId)
@@ -243,11 +362,53 @@ export function PlanTab() {
 	const p = () => selectedRun() ?? state.currentPlan;
 	const viewingArchive = () => !!state.selectedPlanId;
 	const history = () => state.planHistory.filter((run) => run.id !== state.currentPlan.id);
+	const selectedStep = () => {
+		const steps = p().steps;
+		return steps.find((step) => step.id === state.selectedPlanStepId) ?? steps.find((step) => step.status === "running") ?? steps[0];
+	};
+
+	function selectAdjacentStep(delta: number) {
+		const steps = p().steps;
+		if (steps.length === 0) return;
+		const currentId = selectedStep()?.id;
+		const index = Math.max(0, steps.findIndex((step) => step.id === currentId));
+		const next = steps[Math.min(steps.length - 1, Math.max(0, index + delta))];
+		if (next) actions.selectPlanStep(next.id);
+	}
+
+	function selectAdjacentRun(delta: number) {
+		const runs = [state.currentPlan, ...history()];
+		if (runs.length === 0) return;
+		const currentId = state.selectedPlanId || state.currentPlan.id;
+		const index = Math.max(0, runs.findIndex((run) => run.id === currentId));
+		const next = runs[Math.min(runs.length - 1, Math.max(0, index + delta))];
+		if (next) actions.selectPlanRun(next.id === state.currentPlan.id ? "" : next.id);
+	}
+
+	useKeyboard((key) => {
+		if (!state.inspectorVisible || state.inspectorTab !== "plan" || state.pendingApproval || state.input.length > 0) return;
+		if (key.name === "down") {
+			key.preventDefault();
+			selectAdjacentStep(1);
+		}
+		if (key.name === "up") {
+			key.preventDefault();
+			selectAdjacentStep(-1);
+		}
+		if (key.name === "]" || key.sequence === "]") {
+			key.preventDefault();
+			selectAdjacentRun(1);
+		}
+		if (key.name === "[" || key.sequence === "[") {
+			key.preventDefault();
+			selectAdjacentRun(-1);
+		}
+	});
 
 	return (
 		<box flexDirection={compact() ? "column" : "row"} gap={compact() ? 1 : 3}>
 			<Show when={showHistory()}>
-				<box flexDirection="column" width={26}>
+				<box flexDirection="column" width={props.vertical ? "100%" : 26}>
 					<SectionTitle title="runs" meta={`${state.planHistory.length} stored`} />
 					<box
 						flexDirection="column"
@@ -262,7 +423,11 @@ export function PlanTab() {
 						</box>
 					</box>
 					<Show when={history().length === 0}>
-						<EmptyState>{"no previous DAGs loaded"}</EmptyState>
+						<EmptyState>
+							{state.hydration.status === "loading" || state.hydration.status === "connecting"
+								? "loading DAG history"
+								: "no previous DAGs loaded"}
+						</EmptyState>
 					</Show>
 					<For each={history()}>
 						{(run) => (
@@ -294,34 +459,62 @@ export function PlanTab() {
 				</Show>
 				<For each={p().steps}>
 					{(st) => (
-						<box flexDirection="column">
-							<box flexDirection="row" gap={1}>
-								<text fg={statusColor(st.status)}>
-									{statusGlyph(st.status)}
-								</text>
-								<text fg={st.status === "skipped" ? UI.faint : UI.muted}>
-									{padR(st.id, 4)}
-								</text>
-								<text fg={UI.text}><strong>{padR(st.tool, toolWidth())}</strong></text>
-								<text fg={UI.muted}>{padR(st.args, argsWidth())}</text>
-								
-								<Show when={!compact() && st.deps.length > 0} fallback={!compact() ? <text fg={UI.faint}>{"  (root)"}</text> : null}>
-									<text fg={UI.faint}>{`  ← ${st.deps.join(",")}`}</text>
-								</Show>
+						<box
+							flexDirection="column"
+							backgroundColor={selectedStep()?.id === st.id ? UI.panelRaised : UI.bg}
+							paddingX={selectedStep()?.id === st.id ? 1 : 0}
+							onMouseDown={() => actions.selectPlanStep(st.id)}
+						>
+							<Show
+								when={props.vertical}
+								fallback={
+									<box flexDirection="row" gap={1}>
+										<text fg={statusColor(st.status)}>
+											{selectedStep()?.id === st.id ? "▶" : statusGlyph(st.status)}
+										</text>
+										<text fg={st.status === "skipped" ? UI.faint : UI.muted}>
+											{padR(st.id, 4)}
+										</text>
+										<text fg={UI.text}><strong>{padR(st.tool, toolWidth())}</strong></text>
+										<text fg={UI.muted}>{padR(st.args, argsWidth())}</text>
+										
+										<Show when={!compact() && st.deps.length > 0} fallback={!compact() ? <text fg={UI.faint}>{"  (root)"}</text> : null}>
+											<text fg={UI.faint}>{`  ← ${st.deps.join(",")}`}</text>
+										</Show>
 
-								<Show when={st.ms}>
-									<text fg={UI.faint}>{`  ${st.ms}ms`}</text>
-								</Show>
+										<Show when={st.ms}>
+											<text fg={UI.faint}>{`  ${st.ms}ms`}</text>
+										</Show>
 
-								<Show when={st.status === "running"}>
-									<StatusLight active />
-								</Show>
+										<Show when={st.status === "running"}>
+											<StatusLight active />
+										</Show>
 
-								<Show when={!compact() && st.status === "skipped"}>
-									<text fg={UI.faint}>{` (${st.reason})`}</text>
-								</Show>
-							</box>
-							<Show when={!compact() && st.result}>
+										<Show when={!compact() && st.status === "skipped"}>
+											<text fg={UI.faint}>{` (${st.reason})`}</text>
+										</Show>
+									</box>
+								}
+							>
+								<box flexDirection="column">
+									<box flexDirection="row" gap={1}>
+										<text fg={statusColor(st.status)}>
+											{selectedStep()?.id === st.id ? "▶" : statusGlyph(st.status)}
+										</text>
+										<text fg={st.status === "skipped" ? UI.faint : UI.muted}>{st.id}</text>
+										<text fg={UI.text}><strong>{truncate(st.tool, toolWidth())}</strong></text>
+										<box flexGrow={1} />
+										<Show when={st.ms}>
+											<text fg={UI.faint}>{`${st.ms}ms`}</text>
+										</Show>
+									</box>
+									<Show when={st.args}>
+										<text fg={UI.muted}>{truncate(st.args, argsWidth())}</text>
+									</Show>
+									<text fg={UI.faint}>{st.deps.length > 0 ? `deps ${st.deps.join(",")}` : "root"}</text>
+								</box>
+							</Show>
+							<Show when={!props.vertical && !compact() && st.result}>
 								<box paddingLeft={7}>
 									<text fg={st.status === "failed" ? UI.bad : UI.faint}>
 										{`result ${truncate(st.result ?? "", argsWidth() + toolWidth() + 10)}`}
@@ -331,13 +524,26 @@ export function PlanTab() {
 						</box>
 					)}
 				</For>
+				<StepDetailDrawer step={selectedStep()} width={props.vertical ? 40 : compact() ? 68 : 84} />
+				<Show when={props.vertical && p().steps.length > 0}>
+					<CompactDagRenderer
+						steps={p().steps}
+						selectedStepId={selectedStep()?.id}
+						onSelectStep={(id) => actions.selectPlanStep(id)}
+					/>
+				</Show>
 			</box>
 
 			{/* Right Column: Dynamic boxed DAG */}
-			<Show when={!compact() && p().steps.length > 0}>
+			<Show when={!props.vertical && !compact() && p().steps.length > 0}>
 				<box flexDirection="column" width={58}>
 					<SectionTitle title="dag" meta="deps grouped by depth" />
-					<DagRenderer steps={p().steps} nodeWidth={24} />
+					<DagRenderer
+						steps={p().steps}
+						nodeWidth={24}
+						selectedStepId={selectedStep()?.id}
+						onSelectStep={(id) => actions.selectPlanStep(id)}
+					/>
 				</box>
 			</Show>
 		</box>

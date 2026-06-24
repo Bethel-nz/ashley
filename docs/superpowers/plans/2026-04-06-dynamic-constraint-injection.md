@@ -143,14 +143,14 @@ describe("evaluateConstraints", () => {
   });
 
   it("builds patch from forward mapping", () => {
-    const result = { user: "Bethel", score: 95 };
+    const result = { user: "User", score: 95 };
     const constraints: StepConstraints = {
       forward: [{ to_step: "s2", mapping: { name: "$.user", final_score: "$.score" } }],
     };
     const effect = evaluateConstraints(result, constraints);
     expect(effect.patches).toHaveLength(1);
     expect(effect.patches[0]!.step_id).toBe("s2");
-    expect(effect.patches[0]!.patch).toEqual({ name: "Bethel", final_score: 95 });
+    expect(effect.patches[0]!.patch).toEqual({ name: "User", final_score: 95 });
   });
 
   it("multiple skip_if conditions can each contribute step ids", () => {
@@ -167,7 +167,7 @@ describe("evaluateConstraints", () => {
   });
 
   it("forward mapping with missing source path produces undefined value", () => {
-    const result = { name: "Bethel" };
+    const result = { name: "User" };
     const constraints: StepConstraints = {
       forward: [{ to_step: "s2", mapping: { score: "$.missing_field" } }],
     };
@@ -768,7 +768,7 @@ it("forwards step output into a downstream step's input via constraints", async 
   const { bridge, calls } = makeMockBridge(steps);
   const registry = {
     dispatch: async (name: string, input: unknown) => {
-      if (name === "tool_1") return { name: "Bethel" };
+      if (name === "tool_1") return { name: "User" };
       s2ReceivedInput = input;
       return { done: true };
     },
@@ -778,7 +778,7 @@ it("forwards step output into a downstream step's input via constraints", async 
   const executor = new PlanExecutor(bridge, registry);
   await executor.run("plan-1", approve);
 
-  expect((s2ReceivedInput as any).user_name).toBe("Bethel");
+  expect((s2ReceivedInput as any).user_name).toBe("User");
   expect(calls.some((c) => c.op === "patch_plan_step_input" && c.step_id === "s2")).toBe(true);
 });
 

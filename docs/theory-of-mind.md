@@ -1,6 +1,6 @@
 # Ashley Theory of Mind — Research Papers & Implementation Roadmap
 
-> **Purpose of this file:** This document captures the complete body of research on Computational Theory of Mind (ToM) for autonomous proxy agents, authored by Bethel (the user). It serves as the architectural specification for upgrading Ashley from a statistical preference-tracking recommender to a full causal cognitive proxy.
+> **Purpose of this file:** This document captures the complete body of research on Computational Theory of Mind (ToM) for autonomous proxy agents, authored for Ashley. It serves as the architectural specification for upgrading Ashley from a statistical preference-tracking recommender to a full causal cognitive proxy.
 >
 > **For future model sessions:** Read this file first to understand the gap between Ashley's current implementation (statistical/reactive) and the target architecture (causal/cognitive). The papers below define the *what* and *why*; the roadmap at the end defines the *how* for the next build session.
 
@@ -26,11 +26,11 @@
 
 The trajectory of personalized artificial intelligence is rapidly transitioning from the development of reactive recommender systems to the deployment of autonomous proxy agents. Historically, personalized agents have relied on preference tracking—a fundamentally associative methodology that correlates a user's historical actions with specific outcomes. While sufficient for curating media or suggesting calendar optimalities, preference tracking fails catastrophically when an agent is tasked with executing multi-step, high-stakes workflows autonomously. To operate as a true proxy, an artificial agent must transition from mapping *what* a user does to computing *why* they do it. It must develop a Computational Theory of Mind (ToM).
 
-Theory of Mind, a concept originating in cognitive psychology and philosophy, denotes the cognitive capacity to attribute mental states—such as beliefs, intents, desires, emotions, and knowledge—to oneself and to others. Crucially, it involves the understanding that others possess mental states that differ from one's own, and that these internal states, rather than objective external reality, dictate behavior. For an artificial agent, developing a ToM means constructing a dynamic, computationally rigorous simulation of the user's cognitive architecture.
+Theory of Mind, a concept originating in cognitive psychology and philosophy, denotes the cognitive capacity to attribute mental states—such as beliefs, intents, desires, emotions, and knowledge—to oneself and to others. Crucially, it involves the understanding that other actors possess mental states that differ from one's own, and that these internal states, rather than objective external reality, dictate behavior. For an artificial agent, developing a ToM means constructing a dynamic, computationally rigorous simulation of the operator's cognitive architecture.
 
-Consider a specific operational scenario: an automated system handling software deployment on behalf of a senior engineer named Bethel. A primitive preference model might observe that Bethel consistently executes a log-verification command before initiating a deployment push. The model simply learns this sequence and replicates it. However, if the logging system is temporarily unavailable, the preference model, lacking causal understanding, either halts entirely or skips the step, potentially causing catastrophic errors.
+Consider a specific operational scenario: an automated system handling software deployment on behalf of a senior engineer. A primitive preference model might observe that the engineer consistently executes a log-verification command before initiating a deployment push, then simply learn and replay that sequence. If the logging system is temporarily unavailable, however, the preference model either halts entirely or skips the step, potentially causing catastrophic errors.
 
-A ToM-aware proxy, conversely, models Bethel's underlying decision-making rationale. It deduces that Bethel holds a specific belief (that unverified code is inherently risky), possesses a specific knowledge gap (the current stability of the staging environment), and harbors a core goal (risk mitigation). By reasoning, "Bethel would check the logs first because he always verifies before pushing," the agent understands that the logs are merely a vehicle for epistemic certainty. If the primary logging system is down, the ToM-agent will autonomously seek alternative verification vectors to satisfy Bethel's underlying goal of risk mitigation, acting exactly as the user would under novel constraints. Similarly, when presented with analytical output, the agent can reason, "Bethel wouldn't bother with the detailed report because he only cares about the summary metric," understanding that Bethel is optimizing for cognitive load and operational velocity rather than exhaustive data absorption.
+A ToM-aware proxy, conversely, models the operator's underlying decision-making rationale. It infers a specific belief (that unverified code is inherently risky), a specific knowledge gap (the current stability of the staging environment), and a core goal (risk mitigation). By reasoning, "they would check the logs first because verification matters before any push," the agent understands that the logs are merely a vehicle for epistemic certainty. If the primary logging system is down, the ToM-agent can seek alternative verification vectors while still satisfying the underlying goal. Likewise, when presented with analytical output, the agent can reason that this operator only needs the summary metric, not the full report, because they are optimizing for cognitive load and operational velocity rather than exhaustive data absorption.
 
 This exhaustive report delineates the theoretical frameworks, computational architectures, mathematical update mechanisms, and minimal representational requirements necessary to imbue artificial agents with robust Theory of Mind. By synthesizing established paradigms such as Belief-Desire-Intention (BDI) reasoning, advanced recursive modeling (Bayesian and Machine ToM), the evolving capabilities of Large Language Models (LLMs), and continuous mathematical updating frameworks, this analysis provides a definitive blueprint for engineering autonomous proxies capable of profound cognitive alignment with their human principals.
 
@@ -42,13 +42,13 @@ The quest to represent another entity's mental state computationally has long be
 
 As an important, well-established mental state model for Theory of Mind, the Belief-Desire-Intention architecture consists of three critical, interactive components that serve to represent a virtual agent's, or a modeled user's, cognitive state.
 
-Firstly, **Beliefs** represent the agent's knowledge and understanding of the current state of the world, or the relationships between objects and events. Crucially, beliefs are epistemic states, not objective ontological truths. A ToM-agent must be capable of representing that a user holds a belief that is factually incorrect. For example, Bethel may believe that the database migration is complete, while the agent knows it has failed. Computationally, beliefs form the informational base of the model, typically structured as a database of logical propositions.
+Firstly, **Beliefs** represent the agent's knowledge and understanding of the current state of the world, or the relationships between objects and events. Crucially, beliefs are epistemic states, not objective ontological truths. A ToM-agent must be capable of representing that a human principal may hold a belief that is factually incorrect. For example, the operator may believe that the database migration is complete while the agent knows it has failed. Computationally, beliefs form the informational base of the model, typically structured as a database of logical propositions.
 
-Secondly, **Desires** represent the motivational state of the user. These are the objectives, goals, or preferred end-states the user wishes to bring about. Desires establish the utility function that drives behavior. Importantly, a user can hold multiple, conflicting desires simultaneously (e.g., Bethel desires both a rapid deployment and a zero-defect deployment).
+Secondly, **Desires** represent the motivational state of the user. These are the objectives, goals, or preferred end-states they wish to bring about. Desires establish the utility function that drives behavior. Importantly, a person can hold multiple, conflicting desires simultaneously, such as wanting both rapid deployment and zero defects.
 
-Thirdly, **Intentions** represent the deliberative state of the user. Intentions are specific desires that the user has committed to achieving, paired with a selected plan of action. While desires are vast and often contradictory, intentions are narrowed, actionable commitments. When Bethel initiates a deployment script, his desire for software updates has crystallized into a specific, observable intention.
+Thirdly, **Intentions** represent the deliberative state of the user. Intentions are specific desires the person has committed to achieving, paired with a selected plan of action. While desires are vast and often contradictory, intentions are narrowed, actionable commitments. When the operator initiates a deployment script, the broad desire for software updates crystallizes into a specific, observable intention.
 
-To represent another agent's mental state computationally, the proxy agent must instantiate a recursive or shadow BDI model. The agent maintains its own structural base (B_A, D_A, I_A), but actively constructs and queries a separate structural representation of the user (B_U, D_U, I_U). When the agent must act on Bethel's behalf, it does not query its own desires; it evaluates D_U to simulate Bethel's perspective, evaluates B_U to determine Bethel's priorities, and then adopts I_U as its own temporary operating directive.
+To represent another agent's mental state computationally, the proxy agent must instantiate a recursive or shadow BDI model. The agent maintains its own structural base (B_A, D_A, I_A), but actively constructs and queries a separate structural representation of the human principal (B_U, D_U, I_U). When acting on that person's behalf, it does not query its own desires; it evaluates D_U to simulate their perspective, evaluates B_U to determine their priorities, and then adopts I_U as its own temporary operating directive.
 
 #### BDI Architectures and the Challenge of Learning
 
@@ -65,7 +65,7 @@ However, a critical limitation exists regarding whether these traditional archit
 | Fact Store & Episodic Memory | Highly compatible. The BDI belief base is essentially a structured fact store. Episodic memory can be ingested, logically parsed by an external classifier, and translated into discrete propositional beliefs. |
 | Mental Model Representation | Represented strictly as logical propositions and discrete knowledge graphs. It relies on symbolic representations rather than continuous neural embeddings. |
 | Data Requirements | Requires zero-shot functionality if manually programmed. However, to learn user-specific rules automatically, it requires massive amounts of structured interaction data. |
-| Enables Proxy Capability | Partially. It perfectly enables reasoning like "I know Bethel desires X, so I will execute plan Y." However, its rigidity struggles to infer why Bethel changed his mind in novel edge cases without pre-programmed heuristic rules. |
+| Enables Proxy Capability | Partially. It perfectly enables reasoning like "I know the user desires X, so I will execute plan Y." However, its rigidity struggles to infer why the user changed their mind in novel edge cases without pre-programmed heuristic rules. |
 
 ### 1.2 User Modeling for Personalized Agents
 
@@ -75,33 +75,33 @@ To achieve functional autonomy, an agent must transcend the tracking of binary p
 
 Traditional recommender algorithms map users to a matrix of historical interactions via collaborative filtering. Theory of Mind requires mapping users to a matrix of cognitive and operational traits.
 
-The modeling of **User Competence** is critical. A user's technical proficiency directly dictates their operational pathways and the level of abstraction they require. An expert software engineer like Bethel might prefer command-line interfaces, raw JSON outputs, and terse error logs. A novice user attempting the same task requires graphical interfaces and guided diagnostics. A ToM-aware proxy must parameterize the user's capability vector. If the agent acts on Bethel's behalf and encounters an error, it models Bethel's competence to determine whether to automatically resolve the issue silently, present a high-level summary, or expose the raw stack trace.
+The modeling of **User Competence** is critical. A person's technical proficiency directly dictates their operational pathways and the level of abstraction they require. An expert software engineer may prefer command-line interfaces, raw JSON outputs, and terse error logs. A novice attempting the same task requires graphical interfaces and guided diagnostics. A ToM-aware proxy must parameterize this capability vector. If the agent encounters an error while acting on the person's behalf, it should know whether to resolve the issue silently, present a high-level summary, or expose the raw stack trace.
 
-**Risk Tolerance** is arguably the most central driver of decision-making rationale in autonomous proxy environments. Risk tolerance dictates the thoroughness of verification protocols. If a user consistently implements redundant backups, manually reviews diffs, or mandates sign-offs, the agent models a severely constrained risk-tolerance parameter. This parameter directly modulates the agent's proxy behavior: when tasked with deploying code, the agent will autonomously simulate Bethel's low risk tolerance, proactively inserting verification steps, such as checking logs, into its automated workflows without requiring explicit instruction.
+**Risk Tolerance** is arguably the central driver of decision-making rationale in autonomous proxy environments. It dictates the thoroughness of verification protocols. If someone consistently implements redundant backups, manually reviews diffs, or mandates sign-offs, the agent should model a severely constrained risk parameter. That parameter directly modulates proxy behavior: when tasked with deploying code, the agent proactively inserts verification steps, such as checking logs, without requiring explicit instruction.
 
-Furthermore, modeling **Cognitive Load and Attention** is necessary to understand information consumption rationale. When Bethel ignores a comprehensive, twenty-page analytical report in favor of a single dashboard metric, he is not demonstrating a "preference" for dashboards; he is optimizing for severe time constraints and limited cognitive bandwidth. By modeling Bethel's current cognitive load, the agent learns to aggressively synthesize information, presenting only terminal nodes of a decision tree unless specifically queried for deeper analysis.
+Furthermore, modeling **Cognitive Load and Attention** is necessary to understand information-consumption rationale. When someone ignores a comprehensive, twenty-page analytical report in favor of a single dashboard metric, that is not a mere "preference" for dashboards; it is an optimization for time constraints and limited cognitive bandwidth. By modeling current cognitive load, the agent learns to synthesize aggressively, presenting only terminal nodes of a decision tree unless deeper analysis is explicitly requested.
 
 #### Knowledge State Estimation and the Epistemic Boundary
 
 One of the most profound challenges in artificial Theory of Mind is accurately tracking the epistemic boundary—the dynamic, constantly shifting perimeter separating what the user knows from what they do not know.
 
-To execute proxy actions safely, the agent must estimate the user's knowledge state. If a server crashes at 3:00 AM, the agent knows the true state of the world. However, when Bethel logs in at 8:00 AM, the agent must reason: "Bethel has not yet read the alert emails; therefore, Bethel currently holds a false belief that the system is stable."
+To execute proxy actions safely, the agent must estimate the user's knowledge state. If a server crashes at 3:00 AM, the agent knows the true state of the world. When the operator logs in at 8:00 AM, however, the agent must reason: "they have not yet read the alert emails; therefore, they currently hold a false belief that the system is stable."
 
-Knowledge state estimation relies on episodic memory alignment. The agent must meticulously log not only external world events but also the user's exposure to those events. This requires computational representations utilizing modal logic, where propositions are tagged with epistemic operators. For instance, the system must differentiate between K(is_down) (the server is down) and K_Bethel(is_down) (Bethel knows the server is down). If the agent acts based on the true state (K) without recognizing that Bethel operates under a false belief (not K_Bethel), the agent's actions will appear highly irrational and unpredictable to Bethel, severely damaging trust.
+Knowledge state estimation relies on episodic memory alignment. The agent must log not only external world events but also the user's exposure to those events. This requires computational representations based on modal logic, where propositions are tagged with epistemic operators. For instance, the system must differentiate between K(is_down) (the server is down) and K_user(is_down) (the operator knows the server is down). If the agent acts on the true state without recognizing that the operator still holds a false belief, its behavior will appear irrational and unpredictable, severely damaging trust.
 
 #### Stereotype-Based vs. Individual User Models
 
 When an agent is first deployed, it faces the "cold start" problem. How does an agent possess a Theory of Mind for a user it has just met? The solution lies in the transition from stereotype-based priors to individualized posterior models.
 
-Initially, the agent utilizes **stereotype-based modeling**. By eliciting a few diagnostic data points (e.g., job title, industry, self-reported proficiency), the agent retrieves a pre-compiled stereotype template. If Bethel is identified as a "Senior DevOps Engineer," the prior model initializes with high technical competence, low risk tolerance for unverified code, and a preference for raw data over summary narratives. This stereotype provides a functional baseline, preventing catastrophic misunderstandings during the initial phases of the human-agent relationship.
+Initially, the agent utilizes **stereotype-based modeling**. By eliciting a few diagnostic data points, such as job title, industry, and self-reported proficiency, the agent retrieves a pre-compiled stereotype template. If the operator is identified as a "Senior DevOps Engineer," the prior initializes with high technical competence, low risk tolerance for unverified code, and a preference for raw data over summary narratives. This stereotype provides a functional baseline, preventing catastrophic misunderstandings during the early phase of the relationship.
 
-As interactions accumulate, the agent transitions to an **individual user model**. Every action Bethel takes serves as evidence to update the prior model. If Bethel surprisingly begins ignoring logs and pushing code directly, the individualized model rapidly diverges from the "DevOps" stereotype, overriding the population-level assumptions with empirical, user-specific behavioral data.
+As interactions accumulate, the agent transitions to an **individual user model**. Every action the operator takes serves as evidence that updates the prior. If they unexpectedly begin ignoring logs and pushing code directly, the individualized model rapidly diverges from the "DevOps" stereotype, overriding population-level assumptions with empirical behavioral data.
 
 #### Architectural Evaluation: Deep User Modeling
 
 | Evaluation Dimension | Deep User Modeling Analysis |
 |---|---|
-| Fact Store & Episodic Memory | Essential. The system must query episodic memory to establish the epistemic boundary (e.g., "Did Bethel open the error log at timestamp 10:45?"). |
+| Fact Store & Episodic Memory | Essential. The system must query episodic memory to establish the epistemic boundary (e.g., "Did the user open the error log at timestamp 10:45?"). |
 | Mental Model Representation | Best represented as a combination of probabilistic vectors (for latent traits like risk tolerance) and discrete knowledge graphs (for tracking specific known/unknown facts). |
 | Data Requirements | Highly effective early on due to stereotype priors. Reaches high individual accuracy within 50 to 100 contextual interactions. |
 | Enables Proxy Capability | Yes. By calculating competence and risk tolerance, the agent can accurately emulate the exact operational cadence and caution level the user would employ. |
@@ -112,9 +112,9 @@ Theory of Mind is not a flat structural phenomenon; it is deeply recursive. The 
 
 #### First-Order vs. Second-Order Theory of Mind
 
-**First-Order ToM** involves reasoning about another individual's mental states directly. It takes the interrogative form: "What does Bethel believe?" or "What does Bethel desire?" A classic psychological evaluation for this capability is the Sally-Anne task, which tests whether an observer can accurately understand that another person holds a false belief about the location of a hidden object. In the context of a personal AI, first-order ToM enables the foundational deduction: the agent knows that Bethel believes the code is untested, and therefore desires to check the logs.
+**First-Order ToM** involves reasoning about another individual's mental states directly. It takes the interrogative form: "What does the user believe?" or "What does the user desire?" A classic psychological evaluation for this capability is the Sally-Anne task, which tests whether an observer can accurately understand that another person holds a false belief about the location of a hidden object. In the context of a personal AI, first-order ToM enables the foundational deduction: the agent knows that the user believes the code is untested, and therefore desires to check the logs.
 
-**Second-Order ToM** introduces the critical element of cognitive recursion. It involves understanding what one person believes about another person's beliefs. It takes the interrogative form: "What does Bethel think that I (the agent) believe?" or, in broader multi-agent scenarios, "I think that you think that he thinks." The benchmark evaluation for second-order ToM is the Ice Cream Van Task, which tests higher-order recursive social reasoning regarding changing locations and shared knowledge.
+**Second-Order ToM** introduces the critical element of cognitive recursion. It involves understanding what one person believes about another person's beliefs. It takes the interrogative form: "What does the user think that I (the agent) believe?" or, in broader multi-agent scenarios, "I think that you think that someone else thinks." The benchmark evaluation for second-order ToM is the Ice Cream Van Task, which tests higher-order recursive social reasoning regarding changing locations and shared knowledge.
 
 #### Is Second-Order ToM Necessary for Proxy Execution?
 
@@ -122,7 +122,7 @@ The necessity of second-order ToM is heavily dependent on the operational contex
 
 However, second-order ToM becomes strictly necessary for coordinated actions, distributed decision-making, and interactive proxy environments.
 
-In complex coordination settings, such as multi-agent warehouse logistics or distributed decision-making networks, an artificial agent must expand its architecture to include second-order ToM to estimate the level of trust a human partner places in it, or in other robotic agents. If the AI is managing a database and knows, "Bethel believes that I am highly error-prone when writing complex SQL joins," the agent must modulate its behavior. Even if the agent mathematically knows its SQL query is flawless, its second-order awareness dictates that it must explicitly ask for Bethel's permission before executing the drop table command. Failing to model "the user's model of me" leads to actions that violate user expectations, resulting in rapid trust degradation.
+In complex coordination settings, such as multi-agent warehouse logistics or distributed decision-making networks, an artificial agent must expand its architecture to include second-order ToM to estimate the level of trust a human partner places in it, or in other robotic agents. If the AI is managing a database and knows, "the user believes that I am highly error-prone when writing complex SQL joins," the agent must modulate its behavior. Even if the agent mathematically knows its SQL query is flawless, its second-order awareness dictates that it must explicitly ask for the user's permission before executing the drop table command. Failing to model "the user's model of me" leads to actions that violate user expectations, resulting in rapid trust degradation.
 
 Furthermore, in environments like healthcare coordination, robots utilizing second-order ToM can provide significantly more accurate advice and proxy actions by simultaneously considering the intersecting perspectives of the elderly patient, the medical staff, and what the patient believes the medical staff knows.
 
@@ -153,7 +153,7 @@ The proliferation of Large Language Models (LLMs) has fundamentally disrupted tr
 
 Because LLMs are trained on vast, comprehensive corpora of human literature, dialogue, and psychological narratives, they possess an emergent capability for perspective-taking. They can functionally mimic empathy by generating natural language text that perfectly aligns with the simulated emotional and epistemic state of a target persona.
 
-This is predominantly achieved through persona-based prompting. A system engineer can construct a meta-prompt that explicitly defines the user's cognitive state: "You are acting as a proxy for Bethel. Bethel is a highly risk-averse senior engineer. He believes that automated deployments usually fail. He strictly desires verification." Under these constraints, the LLM will generate text and simulate decision-making that flawlessly mirrors Bethel's theoretical rationale. Furthermore, integration of sentiment analysis frameworks into these models significantly sharpens emotional recognition, allowing the agent to parse the frustration or urgency in Bethel's commands and adjust its operational speed and verbosity accordingly, effectively mimicking empathetic understanding.
+This is predominantly achieved through persona-based prompting. A system engineer can construct a meta-prompt that explicitly defines the user's cognitive state: "You are acting as a proxy for a highly risk-averse senior engineer. They believe that automated deployments usually fail. They strongly prefer verification." Under these constraints, the LLM will generate text and simulate decision-making that closely mirrors the user's theoretical rationale. Furthermore, integration of sentiment analysis frameworks into these models significantly sharpens emotional recognition, allowing the agent to parse the frustration or urgency in the user's commands and adjust its operational speed and verbosity accordingly, effectively mimicking empathetic understanding.
 
 #### Limitations of Prompt-Based Perspective-Taking vs. Structured Mental Models
 
@@ -161,11 +161,11 @@ While persona-based prompting is highly accessible and impressive in short-durat
 
 The primary limitation is the **context window constraint**. A prompt-based persona relies on holding the entire relevant behavioral history and trait definition within the immediate token window. As the interaction history stretches over months, the LLM inevitably loses focus on older, fundamental traits, leading to persona degradation and behavioral drift.
 
-Secondly, LLMs suffer from **inconsistency and hallucination**. Because the LLM does not possess a grounded, verifiable database of the user's beliefs—relying instead on statistical next-token prediction—it may hallucinate preferences or contradict previous rationales depending on the semantic phrasing of the current task prompt. If asked about deployment in a positive framing, the LLM might suddenly simulate a risk-tolerant persona, violating Bethel's actual operational rules.
+Secondly, LLMs suffer from **inconsistency and hallucination**. Because the LLM does not possess a grounded, verifiable database of the user's beliefs—relying instead on statistical next-token prediction—it may hallucinate preferences or contradict previous rationales depending on the semantic phrasing of the current task prompt. If asked about deployment in a positive framing, the LLM might suddenly simulate a risk-tolerant persona, violating the user's actual operational rules.
 
 Finally, prompting yields **behavioral mimicry, not causal logic**. The LLM might output the text "I will check the logs because it is safer," but it cannot explicitly isolate the mathematical variables of risk tolerance and epistemic uncertainty that necessitated that action. This lack of transparency is a critical failure point in enterprise and healthcare settings.
 
-To overcome these limitations, advanced ToM-agents do not use the LLM as the mental model. Instead, the LLM acts as the reasoning and translation engine that interfaces with a structured external mental model. The LLM reads the explicit causal graph of Bethel's beliefs, formulates an action, and then updates the external structured model based on the results, ensuring persistence, safety, and logical consistency.
+To overcome these limitations, advanced ToM-agents do not use the LLM as the mental model. Instead, the LLM acts as the reasoning and translation engine that interfaces with a structured external mental model. The LLM reads the explicit causal graph of the user's beliefs, formulates an action, and then updates the external structured model based on the results, ensuring persistence, safety, and logical consistency.
 
 #### Architectural Evaluation: LLM Perspective-Taking
 
@@ -194,13 +194,13 @@ A prominent implementation for modeling continuous belief shifts and discrete ac
 
 The CODA model utilizes a highly effective update rule defined by a log-odds variable, mathematically expressed as logit(B) = ln(P(B) / (1 - P(B))). This logarithmic transformation converts the multiplicative nature of standard probability updates into a highly efficient additive model. Under CODA, each new observation of user behavior simply adds or subtracts a term to the agent's current calculated opinion of the user's mental state.
 
-A critical characteristic of the CODA formulation is its mechanism for **reinforcing extremism**. The Bayesian-inspired additive terms dictate that as an agent becomes more certain of a user's trait, the size of the additive term can "explode". This ensures that once an agent begins to lean toward an extreme conclusion regarding the user—for example, deducing that Bethel possesses an extreme, uncompromising aversion to untested code—subsequent confirmatory updates reinforce that extremity exponentially. This allows the agent to lock in core, non-negotiable operational rules for proxy execution.
+A critical characteristic of the CODA formulation is its mechanism for **reinforcing extremism**. The Bayesian-inspired additive terms dictate that as an agent becomes more certain of a user's trait, the size of the additive term can "explode". This ensures that once an agent begins to lean toward an extreme conclusion regarding the user—for example, deducing that the user possesses an extreme, uncompromising aversion to untested code—subsequent confirmatory updates reinforce that extremity exponentially. This allows the agent to lock in core, non-negotiable operational rules for proxy execution.
 
 #### Handling Heuristics, Bias, and Model Drift
 
-When Bethel suddenly pushes code without checking the logs, his behavior contradicts the strongly reinforced mental model. The agent faces the fundamental dilemma of model drift: Did Bethel genuinely change his operational philosophy (a non-stationary environment), or was the agent's prior model inherently flawed? Alternatively, was Bethel simply making an error?
+When the user suddenly pushes code without checking the logs, their behavior contradicts the strongly reinforced mental model. The agent faces the fundamental dilemma of model drift: Did the user genuinely change their operational philosophy (a non-stationary environment), or was the agent's prior model inherently flawed? Alternatively, was the user simply making an error?
 
-Human reasoning frequently relies on heuristics—mental short-cuts that allow individuals to arrive at answers quickly with less effort. While effective, these heuristics can fail under specific circumstances. The agent must be programmed to recognize heuristic failures. If Bethel is operating under severe time constraints (a high cognitive load state), the agent might classify the skipped log-check as a temporary heuristic shortcut induced by panic, rather than a permanent shift in his risk tolerance profile.
+Human reasoning frequently relies on heuristics—mental short-cuts that allow individuals to arrive at answers quickly with less effort. While effective, these heuristics can fail under specific circumstances. The agent must be programmed to recognize heuristic failures. If the user is operating under severe time constraints (a high cognitive load state), the agent might classify the skipped log-check as a temporary heuristic shortcut induced by panic, rather than a permanent shift in their risk tolerance profile.
 
 Furthermore, the model handles behavioral trajectory by explicitly implementing biases. The agent maintains mathematical assumptions about the user, such as their overall competence or consistency. If an agent is biased toward a particular understanding of the user (Option A), the additive steps it takes in favor of Option A during a Bayesian update are larger than those taken for a conflicting Option B. Thus, even when presented with ambiguous or contradictory behavioral data, the agent's model will naturally drift toward its baseline preference, preventing isolated anomalies from destroying a well-established ToM profile. Resolving true model drift requires time-decaying priors: only a sustained, persistent sequence of contradictory actions will mathematically overcome the established bias and fundamentally rewrite the user's core profile.
 
@@ -217,11 +217,11 @@ Furthermore, the model handles behavioral trajectory by explicitly implementing 
 
 Synthesizing the intersection of BDI formalisms, recursive neural modeling, semantic LLM processing, and Bayesian dynamics allows us to answer the ultimate architectural question: What is the minimal computational representation required for an agent to successfully reason about why a user makes a decision, enabling flawless proxy execution?
 
-While deep reinforcement learning and massive, billion-parameter language models offer vast capabilities, true rationale deduction does not strictly require an opaque neural black box. The minimal viable representation to achieve "I know why Bethel would do X, so I'll do X on his behalf" relies on a tightly integrated, highly structured neuro-symbolic architecture consisting of four fundamental components:
+While deep reinforcement learning and massive, billion-parameter language models offer vast capabilities, true rationale deduction does not strictly require an opaque neural black box. The minimal viable representation for "I know why this person would do X, so I'll do X on their behalf" relies on a tightly integrated neuro-symbolic architecture with four fundamental components:
 
 **1. State-Space Representation of the Environment (S):** This is the objective reality base. The agent must have a factual, verifiable representation of the world (e.g., the server status, the time of day, the presence of errors). Without an objective baseline, the agent cannot detect the critical delta between reality and user perception.
 
-**2. Epistemic Overlay (E):** This functions as the "Belief" component of the BDI structure. It is a probabilistic matrix or knowledge graph mapping the exact subsets of the state-space (S) that the user currently has access to or awareness of. The deduction of rationale fundamentally relies on comparing E against S. If E differs from S, the rationale for the user's action is mathematically deduced as ignorance or a false belief. If Bethel deletes a critical file because his E dictates the file is deprecated (while S dictates it is active), the agent understands the why (false belief) and can intervene to correct the epistemic state before proxy execution.
+**2. Epistemic Overlay (E):** This functions as the "Belief" component of the BDI structure. It is a probabilistic matrix or knowledge graph mapping the exact subsets of the state-space (S) that the operator currently has access to or awareness of. Rationale deduction depends on comparing E against S. If E differs from S, the rationale for the person's action is mathematically deduced as ignorance or false belief. If someone deletes a critical file because their E dictates the file is deprecated while S dictates it is active, the agent understands the why and can intervene before proxy execution.
 
 **3. Multi-Objective Utility Function (U):** This maps to the "Desires" of the user. A simple preference array is utterly insufficient for proxy work. The utility function must dynamically map user actions to internal cognitive rewards and trait parameters, such as w_risk, w_speed, w_thoroughness. Rationale deduction, under frameworks like BToM inverse planning, involves working backward from an observed action to solve for the specific weights driving that action.
 
@@ -229,19 +229,19 @@ While deep reinforcement learning and massive, billion-parameter language models
 
 #### Operationalizing the Minimal Representation
 
-**Scenario A: Bethel checks logs before pushing.**
+**Scenario A: the operator checks logs before pushing.**
 1. State-Space (S): Code is staged. Logs are available.
-2. Epistemic Overlay (E): Bethel does not know the status of the code (E != S).
-3. Utility Function (U): The model's CODA updates have firmly established that Bethel's weight for Risk Mitigation (w_risk) approaches infinity.
+2. Epistemic Overlay (E): the operator does not know the status of the code (E != S).
+3. Utility Function (U): The model's CODA updates have firmly established that the operator's weight for Risk Mitigation (w_risk) approaches infinity.
 4. Rationale Deduction: The agent computes that pushing code while E != S violates the utility requirement of Risk Mitigation. Checking logs satisfies U.
 5. Proxy Execution: Therefore, when commanded to deploy, the agent autonomously simulates this chain, realizes verification is mathematically required to satisfy U, checks the logs, and deploys.
 
-**Scenario B: Bethel ignores the detailed report.**
+**Scenario B: the operator ignores the detailed report.**
 1. State-Space (S): A 50-page analytical report is generated.
-2. Epistemic Overlay (E): Bethel is currently aware of the report's existence.
-3. Utility Function (U): Current contextual variables indicate Bethel is under high cognitive load. The weight for Time Efficiency (w_speed) temporarily spikes, outweighing the desire for data granularity.
+2. Epistemic Overlay (E): the operator is currently aware of the report's existence.
+3. Utility Function (U): Current contextual variables indicate the operator is under high cognitive load. The weight for Time Efficiency (w_speed) temporarily spikes, outweighing the desire for data granularity.
 4. Rationale Deduction: The agent inverse-plans that reading 50 pages generates massive negative utility against w_speed.
-5. Proxy Execution: The agent autonomously reads the report using an LLM, extracts the terminal summary metrics, and presents only those metrics to Bethel, flawlessly executing the proxy task aligned to his immediate cognitive rationale.
+5. Proxy Execution: The agent autonomously reads the report using an LLM, extracts the terminal summary metrics, and presents only those metrics, aligning the proxy action to the operator's immediate cognitive rationale.
 
 ---
 
@@ -793,8 +793,8 @@ Once Ashley has your utility weights and epistemic boundary, she needs to use th
 
 Currently, when Ashley uses `plan_and_run`, she executes the DAG blindly. Insert a **Simulation Step** before execution:
 - The LLM generates 2-3 possible execution DAGs.
-- The agent runs a fast, local simulation scoring each DAG against the user's `utility_weights` fetched from core.
-- *Simulation Logic:* "DAG 1 is fast, scoring high on w_speed. DAG 2 checks logs, scoring high on w_risk_aversion. Because Bethel's w_risk_aversion is 0.95, I will execute DAG 2."
+- The agent runs a fast, local simulation scoring each DAG against the operator's `utility_weights` fetched from core.
+- *Simulation Logic:* "DAG 1 is fast, scoring high on w_speed. DAG 2 checks logs, scoring high on w_risk_aversion. Because the operator's w_risk_aversion is 0.95, I will execute DAG 2."
 
 ### 2. Pre-Execution Epistemic Checks
 
@@ -809,14 +809,14 @@ Before executing *any* proxy action, the agent must query the Rust core: `GetEpi
 
 ## Phase 4: Second-Order ToM (Recursive Modeling)
 
-The most advanced piece: *"What does the user think Ashley knows?"*
+The most advanced piece: *"What does the operator think Ashley knows?"*
 
 ### 1. The "Trust & Competence" Shadow Model
 
-In Aurora, create a collection tracking the user's mental model of *Ashley*:
+In Aurora, create a collection tracking the operator's mental model of *Ashley*:
 - *Schema:* `{ user_believes_agent_is_capable_of: [String], user_trust_level: f32 }`
 - If Ashley fails a complex SQL query, update: `user_believes_agent_is_capable_of_sql = false`.
-- Even if Ashley is later updated with a better SQL model, her **2nd-Order ToM** will check this table and realize: *"Bethel thinks I am bad at SQL. If I autonomously run a SQL script, it will violate his expectations. I must ask for permission first to rebuild trust."*
+- Even if Ashley is later updated with a better SQL model, her **2nd-Order ToM** will check this table and realize: *"the operator thinks I am bad at SQL. If I autonomously run a SQL script, it will violate their expectations. I must ask for permission first to rebuild trust."*
 
 ### Files to Create/Modify:
 - `ashley-core/src/tom/second_order.rs` — trust/competence shadow model
