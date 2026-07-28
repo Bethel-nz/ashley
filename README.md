@@ -1,24 +1,38 @@
 # Ashley
 
-**Autonomous Sentient Heuristic for Lifelong Engagement and Yielding**
+Ashley is a local-first agent architecture for continuity across context
+windows.
 
-A local-first AI companion built to be genuinely useful over time — not just within a single conversation, but across weeks, months, and years of a person's life.
+It asks a narrow systems question: what state must survive so a new model
+invocation can continue with the same understanding, without pretending the
+prompt itself is a database?
+
+Ashley is a research prototype, not a claim of sentience or a finished personal
+assistant. It separates durable state from model reasoning so either side can
+change or restart without erasing what the system knows.
 
 [![Powered by Groq](https://console.groq.com/docs/badge)](https://groq.com)
 
 ---
 
-## The Problem Ashley Was Built to Solve
+## The problem Ashley explores
 
-Most AI assistants are amnesiac by design. Every session starts from zero. They are fast, capable, and completely stateless — optimised for isolated interactions, not relationships.
+Most model calls begin with no durable understanding of what happened before
+them. Products compensate by replaying recent messages, compressing a
+conversation, or retrieving a few similar passages. Those techniques help, but
+they do not answer which facts should always be present, which episodes are
+relevant now, or whether the assembled context supports the claims an agent is
+about to make.
 
-This creates a ceiling. You can ask an AI to help you debug code, but it won't remember that you've been wrestling with the same architectural decision for three weeks. You can ask it to draft an email, but it doesn't know your communication style, your relationships, or the context behind what you're trying to say. You can ask it to keep you accountable on a goal, but tomorrow it will have no idea the conversation ever happened.
+Ashley treats those as separate responsibilities:
 
-The deeper problem is not memory storage — vector databases have existed for years. The problem is **continuity of self across context windows**.
+- identity is structured state that is always available;
+- episodic memory is retrieved by relevance;
+- interaction preferences shape how the agent communicates;
+- a verification pass checks generated claims against stored knowledge.
 
-An AI agent that can only hold a few thousand tokens of context is like an engineer working in shifts with no handoff notes: each new session arrives cold, spends its first moments reconstructing what happened, makes guesses about state it cannot see, and risks undoing or duplicating work from the session before. The longer the task, the worse the degradation.
-
-Ashley is an attempt to solve this at the architecture level, not just the product level.
+The goal is not to preserve every token. It is to reconstruct enough trustworthy
+working context for the next invocation to continue coherently.
 
 ---
 
@@ -34,7 +48,7 @@ This split is intentional. The agent is easy to change; the memory layer is stab
 
 ---
 
-## How Ashley Bridges Context Windows
+## How Ashley assembles working context
 
 The canonical failure mode of a long-running agent is not running out of tokens — it is losing coherence. A compacted context is not the same as a remembered life. Compression loses nuance. Summaries lose texture. What persists in a vector store is only what was explicitly stored; everything implicit — preference, pattern, personality — is invisible to the next session.
 
@@ -119,13 +133,12 @@ Reasoning tokens (`reasoning_content`) from `gpt-oss-120b` are suppressed during
 
 ---
 
-## What Ashley Is Not
+## What Ashley is
 
-Ashley is not a chatbot. She is not a task runner. She is not a wrapper around a language model.
-
-She is a harness for an agent that is meant to be genuinely present in someone's life — to know them, to remember them, to notice things, to act on their behalf with discretion, and to get better at all of this over time.
-
-The measure of success is not whether she can complete a single task correctly. It is whether, six months from now, a conversation with her feels substantively different from the first one.
+Ashley is an experiment in context assembly, durable local state, retrieval,
+verification, and calibrated initiative. Its measure of success is whether a
+later session can use earlier experience without inventing continuity that the
+stored evidence cannot support.
 
 ---
 
@@ -169,8 +182,6 @@ PINCHTAB_TOKEN=            # PinchTab daemon token
 ---
 
 ## Research Papers
-
-hi:
 
 - [Research Paper 1](https://docs.google.com/document/d/1NcXzqVIABnEQXz5baz9ic7Kr1CzdVDeKvrQtjvwm4l8/edit?usp=sharing)
 - [Research Paper 2](https://docs.google.com/document/d/11ZZqjLpo8rzFLmdg2l-KDu1ajFvlNh_XoblWMslsTEI/edit?tab=t.0)
